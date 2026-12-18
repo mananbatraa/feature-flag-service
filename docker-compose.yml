@@ -1,0 +1,42 @@
+# Postgres plus two server replicas behind one port each: changes made on
+# one replica reach SDKs connected to the other through LISTEN/NOTIFY.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: flags
+      POSTGRES_PASSWORD: flags
+      POSTGRES_DB: flags
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flags"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  server1: &server
+    build: .
+    image: feature-flag-service:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://flags:flags@postgres:5432/flags?sslmode=disable
+      # Change these before exposing the service anywhere.
+      FFS_ADMIN_TOKENS: ${FFS_ADMIN_TOKENS:-admin:dev-admin-token-change-me}
+      FFS_SEED_DEMO: "true"
+      FFS_CORS_ORIGINS: http://localhost:5173
+    ports:
+      - "8080:8080"
+
+  server2:
+    <<: *server
+    depends_on:
+      server1:
+        condition: service_started
+    ports:
+      - "8081:8080"
+
+volumes:
+  pgdata:

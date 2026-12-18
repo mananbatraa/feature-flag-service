@@ -294,7 +294,11 @@ func TestValidateSegment(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected errors")
 	}
-	if n := len(err.(*ValidationError).Problems); n != 5 {
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("want ValidationError, got %v", err)
+	}
+	if n := len(ve.Problems); n != 5 {
 		t.Fatalf("want 5 problems, got %d: %v", n, err)
 	}
 }

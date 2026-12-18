@@ -137,7 +137,7 @@ func (c *Client) WaitForInitialization(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		if err := c.Err(); err != nil {
-			return fmt.Errorf("%w (last error: %v)", ctx.Err(), err)
+			return fmt.Errorf("%w (last error: %w)", ctx.Err(), err)
 		}
 		return ctx.Err()
 	}

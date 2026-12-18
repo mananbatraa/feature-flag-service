@@ -139,7 +139,7 @@ func TestFlagLifecycleOverHTTP(t *testing.T) {
 	if errResp.Error.Code != "validation" || errResp.Error.Problems[0].Field != "key" {
 		t.Fatalf("%s", b)
 	}
-	e.admin("POST", "/api/v1/flags", `{"key":"x","nmae":"typo"}`, 400)
+	e.admin("POST", "/api/v1/flags", `{"key":"x","bogus":"field"}`, 400)
 	e.admin("POST", "/api/v1/flags", `{"key":"x"} {"key":"y"}`, 400)
 
 	var flag service.FlagView
