@@ -1,0 +1,559 @@
+[
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-0"
+    },
+    "bucket": 74710,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-1"
+    },
+    "bucket": 51002,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-2"
+    },
+    "bucket": 64248,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-3"
+    },
+    "bucket": 74147,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-4"
+    },
+    "bucket": 58834,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-5"
+    },
+    "bucket": 63254,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-6"
+    },
+    "bucket": 39018,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-7"
+    },
+    "bucket": 18866,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-8"
+    },
+    "bucket": 59389,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-9"
+    },
+    "bucket": 60910,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-10"
+    },
+    "bucket": 74945,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-11"
+    },
+    "bucket": 53451,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-12"
+    },
+    "bucket": 45501,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-13"
+    },
+    "bucket": 68884,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-14"
+    },
+    "bucket": 2132,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-15"
+    },
+    "bucket": 97245,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-16"
+    },
+    "bucket": 57115,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-17"
+    },
+    "bucket": 80011,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-18"
+    },
+    "bucket": 73245,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-19"
+    },
+    "bucket": 39032,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-20"
+    },
+    "bucket": 80718,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-21"
+    },
+    "bucket": 89356,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-22"
+    },
+    "bucket": 72155,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-23"
+    },
+    "bucket": 42950,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-24"
+    },
+    "bucket": 48878,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-25"
+    },
+    "bucket": 62859,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-26"
+    },
+    "bucket": 69884,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-27"
+    },
+    "bucket": 29817,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-28"
+    },
+    "bucket": 50248,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-29"
+    },
+    "bucket": 56516,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-30"
+    },
+    "bucket": 90458,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-31"
+    },
+    "bucket": 10794,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-32"
+    },
+    "bucket": 89193,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-33"
+    },
+    "bucket": 79192,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-34"
+    },
+    "bucket": 66549,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-35"
+    },
+    "bucket": 36808,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-36"
+    },
+    "bucket": 53305,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-37"
+    },
+    "bucket": 4792,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-38"
+    },
+    "bucket": 40588,
+    "ok": true
+  },
+  {
+    "key": "checkout",
+    "salt": "s1",
+    "context": {
+      "key": "user-39"
+    },
+    "bucket": 24384,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1000
+      }
+    },
+    "bucket": 69371,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1001
+      }
+    },
+    "bucket": 29627,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1002
+      }
+    },
+    "bucket": 38135,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1003
+      }
+    },
+    "bucket": 90177,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1004
+      }
+    },
+    "bucket": 17021,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1005
+      }
+    },
+    "bucket": 9292,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1006
+      }
+    },
+    "bucket": 41353,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1007
+      }
+    },
+    "bucket": 58893,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1008
+      }
+    },
+    "bucket": 71434,
+    "ok": true
+  },
+  {
+    "key": "new-ui",
+    "salt": "8f2c",
+    "bucketBy": "orgId",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "orgId": 1009
+      }
+    },
+    "bucket": 31425,
+    "ok": true
+  },
+  {
+    "key": "unicode",
+    "salt": "ß",
+    "context": {
+      "key": "日本語-ключ-🚀"
+    },
+    "bucket": 724,
+    "ok": true
+  },
+  {
+    "key": "negative",
+    "salt": "n",
+    "bucketBy": "n",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "n": -42
+      }
+    },
+    "bucket": 30767,
+    "ok": true
+  },
+  {
+    "key": "fraction",
+    "salt": "f",
+    "bucketBy": "n",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "n": 1.5
+      }
+    },
+    "bucket": 0,
+    "ok": false
+  },
+  {
+    "key": "bool",
+    "salt": "b",
+    "bucketBy": "flag",
+    "context": {
+      "key": "u",
+      "attributes": {
+        "flag": true
+      }
+    },
+    "bucket": 0,
+    "ok": false
+  },
+  {
+    "key": "missing",
+    "salt": "m",
+    "bucketBy": "nope",
+    "context": {
+      "key": "u"
+    },
+    "bucket": 0,
+    "ok": false
+  },
+  {
+    "key": "empty-key",
+    "salt": "e",
+    "context": {
+      "key": ""
+    },
+    "bucket": 0,
+    "ok": false
+  }
+]
