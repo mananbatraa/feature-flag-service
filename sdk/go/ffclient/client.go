@@ -20,6 +20,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,21 @@ type Config struct {
 	// ReadTimeout reconnects a stream that sends nothing (not even a
 	// heartbeat) for this long. The server sends heartbeats every 15s.
 	ReadTimeout time.Duration
+	// CacheFile, if set, keeps a copy of the ruleset on disk. On start the
+	// client serves the cached copy until it reaches the server, so a
+	// restart during a server outage still evaluates real rules instead of
+	// code defaults. Updates are written atomically, coalesced over
+	// CacheWriteDelay (default 1s).
+	CacheFile       string
+	CacheWriteDelay time.Duration
+}
+
+// RateLimitedError is reported when the server answers 429; the client
+// waits at least RetryAfter before trying again.
+type RateLimitedError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitedError) Error() string {
+	return fmt.Sprintf("ffclient: rate limited by the server; retry after %s", e.RetryAfter)
 }
 
 // ErrUnauthorized is reported when the server rejects the SDK key; the
@@ -87,6 +103,11 @@ type Client struct {
 	lmu       sync.Mutex
 	listeners map[int]func(ChangeEvent)
 	nextL     int
+
+	// fromCache is true while the ruleset came from CacheFile and the
+	// server has not been reached yet.
+	fromCache atomic.Bool
+	dirty     chan struct{}
 }
 
 // New starts a client. It connects in the background; until the first
@@ -107,12 +128,40 @@ func New(cfg Config) *Client {
 	if cfg.ReadTimeout <= 0 {
 		cfg.ReadTimeout = 45 * time.Second
 	}
+	if cfg.CacheWriteDelay <= 0 {
+		cfg.CacheWriteDelay = time.Second
+	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{cfg: cfg, log: cfg.Logger, ready: make(chan struct{}), cancel: cancel, done: make(chan struct{}), listeners: map[int]func(ChangeEvent){}}
-	go c.run(ctx)
+	var wg sync.WaitGroup
+	if cfg.CacheFile != "" {
+		if rs := c.loadCache(); rs != nil {
+			c.rs.Store(normalize(rs))
+			c.fromCache.Store(true)
+			c.markReady()
+		}
+		c.dirty = make(chan struct{}, 1)
+		wg.Go(func() { c.persist(ctx) })
+	}
+	wg.Go(func() { c.run(ctx) })
+	go func() { wg.Wait(); close(c.done) }()
 	return c
 }
+
+func normalize(rs *eval.Ruleset) *eval.Ruleset {
+	if rs.Flags == nil {
+		rs.Flags = map[string]eval.Flag{}
+	}
+	if rs.Segments == nil {
+		rs.Segments = map[string]eval.Segment{}
+	}
+	return rs
+}
+
+// FromCache reports whether the client is serving a ruleset loaded from
+// Config.CacheFile because it has not reached the server yet.
+func (c *Client) FromCache() bool { return c.fromCache.Load() }
 
 // NewFromRuleset returns an offline client serving a fixed ruleset (tests,
 // local development, or a bootstrap file).
@@ -263,7 +312,6 @@ func (c *Client) Ruleset() *eval.Ruleset { return c.rs.Load() }
 // ---- data source ----
 
 func (c *Client) run(ctx context.Context) {
-	defer close(c.done)
 	backoff := c.cfg.InitialBackoff
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -284,7 +332,7 @@ func (c *Client) run(ctx context.Context) {
 		}
 		// While the stream is down, try a plain fetch so a first start
 		// still initializes (e.g. through a proxy that buffers SSE).
-		if !c.Initialized() {
+		if !c.Initialized() || c.FromCache() {
 			if ferr := c.fetch(ctx); errors.Is(ferr, ErrUnauthorized) {
 				c.setErr(ferr)
 				c.markReady()
@@ -292,6 +340,9 @@ func (c *Client) run(ctx context.Context) {
 			}
 		}
 		delay := backoff/2 + rand.N(backoff/2+1)
+		if ra, ok := errors.AsType[*RateLimitedError](err); ok {
+			delay = max(delay, ra.RetryAfter)
+		}
 		c.log.Warn("feature flags: stream disconnected; reconnecting", "err", err, "in", delay)
 		select {
 		case <-ctx.Done():
@@ -319,6 +370,10 @@ func (c *Client) request(ctx context.Context, path string) (*http.Response, erro
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		resp.Body.Close()
 		return nil, ErrUnauthorized
+	case resp.StatusCode == http.StatusTooManyRequests:
+		resp.Body.Close()
+		secs, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return nil, &RateLimitedError{RetryAfter: time.Duration(max(secs, 1)) * time.Second}
 	case resp.StatusCode != http.StatusOK:
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		resp.Body.Close()
@@ -412,15 +467,11 @@ type patchMsg struct {
 }
 
 func (c *Client) put(rs *eval.Ruleset) {
-	if rs.Flags == nil {
-		rs.Flags = map[string]eval.Flag{}
-	}
-	if rs.Segments == nil {
-		rs.Segments = map[string]eval.Segment{}
-	}
-	c.rs.Store(rs)
+	c.rs.Store(normalize(rs))
+	c.fromCache.Store(false)
 	c.setErr(nil)
 	c.markReady()
+	c.markDirty()
 	c.emit(ChangeEvent{Kind: "put", Version: rs.Version})
 }
 
@@ -478,6 +529,7 @@ func (c *Client) handle(name string, data []byte) error {
 			return nil
 		}
 		c.rs.Store(next)
+		c.markDirty()
 		c.emit(ChangeEvent{Kind: m.Kind, Key: m.Key, Version: m.Version})
 	}
 	return nil
