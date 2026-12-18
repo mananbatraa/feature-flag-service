@@ -1,4 +1,4 @@
-export { createClient, FlagClient, UnauthorizedError } from "./client.js";
+export { createClient, FlagClient, RateLimitedError, UnauthorizedError } from "./client.js";
 export type { ChangeEvent, ClientOptions, Logger, RulesetCache } from "./client.js";
 export { bucket, evaluate, evaluateAll, matchesSegment } from "./evaluate.js";
 export { murmur3 } from "./murmur3.js";

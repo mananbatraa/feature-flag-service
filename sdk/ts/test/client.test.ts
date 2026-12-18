@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createClient, readSSE, UnauthorizedError, type Flag, type FlagClient, type Ruleset } from "../src/index.js";
+import { createClient, RateLimitedError, readSSE, UnauthorizedError, type Flag, type FlagClient, type Ruleset } from "../src/index.js";
 
 const encoder = new TextEncoder();
 const quiet = { warn: () => {}, error: () => {} };
@@ -27,13 +27,14 @@ class FakeServer {
   streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   requests: { url: string; auth: string | null }[] = [];
   status = 200;
+  headers: Record<string, string> = {};
   ruleset: Ruleset = ruleset(1, [flag("f", false, 1)]);
 
   fetch: typeof fetch = async (input, init) => {
     const url = String(input);
     const headers = new Headers(init?.headers);
     this.requests.push({ url, auth: headers.get("authorization") });
-    if (this.status !== 200) return new Response("nope", { status: this.status });
+    if (this.status !== 200) return new Response("nope", { status: this.status, headers: this.headers });
     if (url.endsWith("/sdk/v1/ruleset")) return Response.json(this.ruleset);
     const body = new ReadableStream<Uint8Array>({
       start: (c) => {
@@ -188,6 +189,18 @@ describe("FlagClient", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(srv.requests.length).toBe(n);
     expect(c.error).toBeInstanceOf(UnauthorizedError);
+  });
+
+  it("waits as long as Retry-After says when rate limited", async () => {
+    const srv = new FakeServer();
+    srv.status = 429;
+    srv.headers = { "Retry-After": "30" };
+    const c = start(srv); // backoff alone would retry every 5-20ms
+    await until(() => c.error !== null, "first attempt");
+    expect(c.error).toBeInstanceOf(RateLimitedError);
+    expect((c.error as RateLimitedError).retryAfterMs).toBe(30_000);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(srv.requests.length).toBeLessThanOrEqual(2); // one stream attempt + one fallback fetch
   });
 
   it("times out initialization", async () => {

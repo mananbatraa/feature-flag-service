@@ -41,6 +41,14 @@ export class UnauthorizedError extends Error {
   }
 }
 
+/** The server answered 429; the client waits at least retryAfterMs. */
+export class RateLimitedError extends Error {
+  constructor(readonly retryAfterMs: number) {
+    super(`feature flags: rate limited by the server; retry after ${retryAfterMs}ms`);
+    this.name = "RateLimitedError";
+  }
+}
+
 interface PatchMessage {
   kind: "flag" | "segment";
   key: string;
@@ -230,6 +238,11 @@ export class FlagClient {
       await res.body?.cancel();
       throw new UnauthorizedError();
     }
+    if (res.status === 429) {
+      await res.body?.cancel();
+      const secs = Number.parseInt(res.headers.get("Retry-After") ?? "", 10);
+      throw new RateLimitedError(Math.max(Number.isFinite(secs) ? secs : 1, 1) * 1000);
+    }
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => "");
       throw new Error(`feature flags: ${path} returned ${res.status}: ${text.slice(0, 200)}`);
@@ -278,7 +291,8 @@ export class FlagClient {
           }
         }
       }
-      const delay = backoff / 2 + Math.random() * (backoff / 2);
+      let delay = backoff / 2 + Math.random() * (backoff / 2);
+      if (this.lastError instanceof RateLimitedError) delay = Math.max(delay, this.lastError.retryAfterMs);
       this.log.warn(`feature flags: stream disconnected (${this.lastError?.message}); reconnecting in ${Math.round(delay)}ms`);
       await sleep(delay, this.stop.signal);
       backoff = Math.min(backoff * 2, this.opts.maxBackoffMs);
