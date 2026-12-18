@@ -1,27 +1,25 @@
 # Progress (handoff between build runs)
 
-## Dec 18, run 1 (12:50 PM IST): backend, both SDKs, CI
+## Dec 18, run 2 (5:50 PM IST): live dashboard, rate limiting, SDK cache, React hooks
 
 Done:
-- `eval/`: model, evaluation engine (targets, rules with 14 operators, segments, prerequisites with cycle/depth guard, murmur3 rollouts), validation with field paths, fuzz test. Shared vectors in `testdata/` (34 cases + generated buckets).
-- `internal/store`: Postgres (pgx, embedded migrations, LISTEN/NOTIFY, savepoint inserts) and memory stores; contract suite `storetest` passes on both.
-- `internal/service`: environments, flags (create/update/archive/delete), per-env targeting with optimistic versions, toggles, segments, SDK keys (sha256-hashed, revocable), audit log with before/after, demo seed.
-- `internal/stream`: per-env ruleset cache, ordered change application, SSE fan-out, slow-consumer drop, resync after listener reconnect, key revocation closes streams.
-- `internal/api`: admin API, SDK API (ruleset w/ ETag, SSE stream, evaluate), CORS, metrics, health, static SPA hosting.
-- `sdk/go/ffclient`: streaming client, reconnect with backoff+jitter, idle watchdog, typed getters, OnChange, offline mode.
-- `sdk/ts`: TS port of the engine (passes the shared vectors), fetch-based SSE, reconnect/watchdog, bootstrap + cache, integration test vs live server (200-user parity with server evaluation).
-- CI: go (race, Postgres service, fuzz, bench smoke), golangci-lint, sdk-ts (lint, typecheck, vitest, build, live integration), compose smoke (2 replicas, LISTEN/NOTIFY fan-out).
-- `cmd/ffbench` + README benchmark tables (1,000 SSE clients: p50 ~6-9 ms).
+- Server: `X-Request-ID` middleware (accepts sane incoming IDs, else random; echoed; on every log line), per-SDK-key token-bucket rate limiting on `/sdk/v1/*` (`internal/ratelimit`, `FFS_SDK_RATE_LIMIT`=50/s, `FFS_SDK_RATE_BURST`=100, `429` + `Retry-After`), `ffs_sse_connections{env}`, `ffs_sdk_rate_limited_total{route}`, `ffs_admin_event_streams`.
+- Admin change feed: hub `Watch()` watchers see every change in every env (slow watchers dropped); `GET /api/v1/events` SSE (`ready`, `change`). SSE writing shared by `startSSE`/`pumpSSE`.
+- Dashboard: fetch-based SSE watcher with backoff (`web/src/api/events.ts`), `LiveProvider` invalidates only the affected queries, refetches everything after a reconnect, polls only while the stream is down; Live/Polling badge; "New environment" dialog in the env switcher.
+- Go SDK: `Config.CacheFile` (atomic, coalesced writes; key fingerprint; served on restart while the server is unreachable; `FromCache()`), `NewFromFile`, `RateLimitedError` honouring `Retry-After`.
+- TS SDK: `@ffs/sdk/react` entry (`FlagProvider`, `useFlag`, `useFlagDetail`, `useFlagsReady`, `useFlagClient`) on `useSyncExternalStore`; React is an optional peer dependency.
+- `ffbench` spreads clients over several SDK keys (`-clients-per-key`, default 50) so the per-key limit does not throttle its 1,000-client connect burst; re-run: p50 8.7 ms / p99 21 ms (in-memory), in line with the README table.
+- README: config, API (events, request IDs), Go cache file, React usage, testing notes, architecture diagram edge.
 
-Test status (run 1 end): Go 119 test cases (incl. subtests; Postgres variants need FFS_TEST_DATABASE_URL) all pass with -race; golangci-lint 0 issues; TS SDK 61 vitest pass (+1 live-server integration, passes locally).
+Test status (run 2 end): Go all packages pass with -race (in-memory; Postgres variants run in CI), golangci-lint 0 issues; TS SDK 65 vitest pass (+1 live-server integration in CI); web 23 vitest + 6 Playwright e2e pass; web/sdk lint + typecheck clean.
 
-Also done in run 1 (later):
-- `web/` dashboard: login, env switcher, flag list + toggles, create dialog, targeting editor (prereqs, targets, rules/clauses, rollouts), variations, settings (archive/delete), history with JSON diff, segments, SDK keys, audit log, debugger. 14 vitest + 4 Playwright e2e (real server + live TS SDK client) pass.
-- Dockerfile web stage (image serves dashboard), CI `web` job, screenshots in `docs/`.
-- Fixed a real race found by CI: two replicas seeding at once -> `store.WithStartupLock` (Postgres advisory lock) around bootstrap/seed.
+## Dec 18, run 1 (12:50 PM IST): backend, both SDKs, CI, dashboard
 
-Next steps (run 2 / run 3):
-1. Dashboard: live refresh via SSE-backed admin events (now polls every 10s), environment creation UI, flag list sort/pagination, rule "duplicate" button, keyboard a11y pass.
-2. Server: rate limiting for SDK endpoints, request IDs in logs, `/sdk/v1/stream` metrics per env, per-flag "last evaluated" insights (optional).
-3. SDKs: Go SDK bootstrap file/cache like TS; publishable `sdk/ts` package README; React hook (`useFlag`) helper.
-4. Final polish + benchmark refresh.
+- `eval/` engine (14 operators, segments, prerequisites, murmur3 rollouts) with shared vectors passing in Go and TS; Postgres + memory stores with a contract suite; service layer with audit + optimistic versions; SSE hub; admin + SDK API; Go and TS SDKs; React dashboard; Dockerfile with web stage; 2-replica compose smoke; CI (go+pg, lint, sdk-ts, web+Playwright, compose); `cmd/ffbench`.
+- End of run 1: Go 119 test cases, TS SDK 61 vitest, web 14 vitest + 4 Playwright.
+
+## Next steps (run 3, final: 11:50 PM)
+
+1. Polish pass: keyboard a11y of the targeting editor, flag list sort, rule "duplicate" button.
+2. Optional: per-flag "last evaluated" insights from `/sdk/v1/evaluate`; TS SDK `Retry-After` handling (Go SDK already does it).
+3. Refresh screenshots (Live badge) and confirm CI green; final README check.

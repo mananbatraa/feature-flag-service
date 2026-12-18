@@ -11,11 +11,11 @@ A self-hosted feature flag platform: a Go + Postgres backend, Go and TypeScript 
 - **Live SDKs**: the server streams a full ruleset and then per-flag patches; SDKs evaluate in-process (about 170 ns per call in Go) and keep working from the last ruleset if the server is unreachable.
 - **Audit log**: who changed what, when, with an optional comment and the full before/after state.
 - **Safety**: optimistic concurrency (a stale edit gets `409`, never a silent overwrite), strict validation with field-level errors, prerequisite cycle detection, and refusal to delete segments or flags that are still referenced.
-- **Ops**: Prometheus metrics, health/readiness probes, JSON logs, graceful shutdown, a distroless image, and a two-replica docker-compose setup.
+- **Ops**: Prometheus metrics (stream counts per environment), per-SDK-key rate limiting, request IDs in every log line, health/readiness probes, JSON logs, graceful shutdown, a distroless image, and a two-replica docker-compose setup.
 
 ## Dashboard
 
-React + TypeScript (Vite) app served by the server itself: flag list with per-environment toggles, a targeting editor (prerequisites, individual targets, ordered rules, percentage rollouts with a live split bar), segments, SDK keys (secret shown once), an audit log with a before/after diff of every change, and a debugger that evaluates every flag for a JSON context and explains why.
+React + TypeScript (Vite) app served by the server itself: flag list with per-environment toggles, a targeting editor (prerequisites, individual targets, ordered rules, percentage rollouts with a live split bar), segments, SDK keys (secret shown once), an audit log with a before/after diff of every change, and a debugger that evaluates every flag for a JSON context and explains why. It updates **live**: an admin event stream (`GET /api/v1/events`) tells every open dashboard what changed, so a teammate's toggle appears within milliseconds (the editor warns you if someone saves a flag you are editing), falling back to polling if the stream is unavailable.
 
 | Flags | Targeting editor | Audit diff |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ flowchart LR
   API --> SVC --> PG
   PG -- "LISTEN/NOTIFY<br/>(sent inside the write tx)" --> HUB
   HUB --> API
+  API -. "GET /api/v1/events (SSE): what changed" .-> DASH
 ```
 
 A write goes through the service layer in one transaction: it bumps the environment's version, validates the new state, writes it, appends an audit entry, and calls `pg_notify`. Postgres delivers the notification only if the transaction commits, to **every** replica that listens, so an SDK connected to replica B sees a change made on replica A. Each replica's hub applies the change to its cached ruleset and pushes a `patch` event to that environment's streams.
@@ -120,6 +121,8 @@ FFS_ADMIN_TOKENS=me:dev-admin-token-change-me FFS_SEED_DEMO=true go run ./cmd/ff
 | `FFS_SSE_BUFFER` | `256` | Per-stream queue; a client that falls this far behind is disconnected and gets a fresh ruleset when it reconnects. |
 | `FFS_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
 | `FFS_SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown limit. |
+| `FFS_SDK_RATE_LIMIT` | `50` | Requests per second per SDK key on `/sdk/v1/*` (token bucket; `0` disables). Over the limit: `429` with `Retry-After`, which both SDKs respect. |
+| `FFS_SDK_RATE_BURST` | `100` | Bucket size: how many requests a key may make at once (e.g. a fleet reconnecting after a deploy). |
 
 ## Using the SDKs
 
@@ -139,6 +142,8 @@ detail := client.Detail("new-checkout", user) // value, variation index, reason 
 client.OnChange(func(ev ffclient.ChangeEvent) { log.Println("flag changed:", ev.Key) })
 ```
 
+Set `CacheFile: "/var/cache/myapp/flags.json"` to keep the last ruleset on disk: a process that restarts while the flag server is down then serves the real rules (`client.FromCache()` reports it) instead of code defaults. Writes are atomic and coalesced, and a cache written for a different SDK key is ignored. `ffclient.NewFromFile(path)` builds an offline client from a cache file or a saved `/sdk/v1/ruleset` response, which is handy in tests.
+
 **TypeScript**
 
 ```ts
@@ -156,11 +161,26 @@ if (flags.boolVariation("new-checkout", user, false)) { ... }
 flags.onChange((ev) => rerender());
 ```
 
+**React** (`@ffs/sdk/react`, React 18+ as an optional peer dependency): components re-render when a flag they read changes.
+
+```tsx
+import { FlagProvider, useFlag } from "@ffs/sdk/react";
+
+<FlagProvider client={flags} context={{ key: user.id, attributes: { plan: user.plan } }}>
+  <App />
+</FlagProvider>;
+
+function Checkout() {
+  const newFlow = useFlag("new-checkout", false); // always a boolean: the default if the flag is missing or not a boolean
+  return newFlow ? <NewCheckout /> : <OldCheckout />;
+}
+```
+
 The TypeScript SDK reads the stream with `fetch` rather than `EventSource`, so it can send the key in an `Authorization` header and runs unchanged in Node and browsers. SDK keys give read access to an environment's full ruleset, so in a browser use a key for an environment whose rules you are comfortable exposing, or evaluate on your server with `POST /sdk/v1/evaluate`.
 
 ## API overview
 
-Admin endpoints take `Authorization: Bearer <admin token>`; SDK endpoints take the SDK key.
+Admin endpoints take `Authorization: Bearer <admin token>`; SDK endpoints take the SDK key. Every response carries an `X-Request-ID` (yours, if you send a sane one), which is also logged with the request.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -173,6 +193,7 @@ Admin endpoints take `Authorization: Bearer <admin token>`; SDK endpoints take t
 | `GET/POST /api/v1/environments/{env}/keys`, `DELETE .../{id}` | SDK keys (revoking closes open streams) |
 | `POST /api/v1/environments/{env}/evaluate` | Debug: evaluate flags for a context with reasons |
 | `GET /api/v1/audit?resourceType=&resourceKey=&env=&actor=&before=&limit=` | Audit log, newest first, cursor paging |
+| `GET /api/v1/events` | SSE for dashboards: `ready`, then a `change` (`{env, kind, key, envVersion}`) for every committed flag, segment or key change in any environment |
 | `GET /sdk/v1/ruleset` | Full ruleset (`ETag`/`If-None-Match` supported) |
 | `GET /sdk/v1/stream` | SSE: `put`, then `patch` / `delete`, heartbeats every 15s |
 | `POST /sdk/v1/evaluate` | Server-side evaluation for thin clients |
@@ -213,7 +234,7 @@ Measured on a 4-vCPU sandbox (server, Postgres and all clients on the same machi
 | 2 replicas, Postgres: write to A, clients on B | 8.2 ms | 11.9 ms | 16.1 ms | 11.6 / 17.9 ms |
 
 ```bash
-go run ./cmd/ffbench -url http://localhost:8081 -admin-url http://localhost:8080 -token "$TOKEN" -clients 1000
+go run ./cmd/ffbench -url http://localhost:8081 -admin-url http://localhost:8080 -token "$TOKEN" -clients 1000   # 50 clients per SDK key by default
 ```
 
 **Evaluation cost** (`go test -bench`):
@@ -237,9 +258,10 @@ cd web && npm ci && npm test && npm run build && (cd .. && go build -o bin/ffser
 - `eval`: shared vectors, distribution and stickiness of rollouts, salt independence, semver precedence, validation field paths, and a fuzz test (arbitrary flag, segment and context JSON must never panic or return an out-of-range variation).
 - `internal/store/storetest`: one contract suite (CRUD, conflicts, optimistic versions, cascades, audit paging, rollback, ordered change feed) run against both stores.
 - `internal/service`: domain rules against both stores (concurrency, references, cycles, audit, key revocation, change publication).
-- `internal/api`: HTTP end to end, including SSE `put`/`patch`/`delete`, key revocation closing streams, ETags, CORS and metrics.
-- `sdk/go`, `sdk/ts`: live updates, reconnects, idle-stream watchdog, stale-patch rejection, typed variations, bootstrap/cache, and a live-server parity test.
-- `web`: vitest + Testing Library against a fake API (login, toggles, flag creation, exact PUT bodies, client-side and server validation, stale-edit conflicts), and Playwright end-to-end tests against the real server: a targeting change made in the dashboard reaches a live TypeScript SDK client in milliseconds and shows up in the audit diff; two tabs editing the same flag get a conflict instead of a silent overwrite.
+- `internal/api`: HTTP end to end, including SSE `put`/`patch`/`delete`, key revocation closing streams, the admin event stream, per-key rate limiting (`429` + `Retry-After`), request IDs, ETags, CORS and metrics.
+- `internal/ratelimit`: token-bucket refill and burst, per-key isolation, idle-bucket sweeping, and an exact-count concurrency test.
+- `sdk/go`, `sdk/ts`: live updates, reconnects, idle-stream watchdog, stale-patch rejection, typed variations, bootstrap/cache, the Go cache file surviving a server outage (and ignoring caches for other keys or corrupt ones), `Retry-After`, the React hooks re-rendering on live patches, and a live-server parity test.
+- `web`: vitest + Testing Library against a fake API (login, toggles, flag creation, exact PUT bodies, client-side and server validation, stale-edit conflicts), and Playwright end-to-end tests against the real server: a targeting change made in the dashboard reaches a live TypeScript SDK client in milliseconds and shows up in the audit diff; two tabs editing the same flag get a warning and a conflict instead of a silent overwrite; a toggle in one browser appears in another in under 3 seconds without a reload (live events, not polling); creating an environment.
 - CI also builds the Docker image and runs `scripts/compose-smoke.sh`: a toggle made on replica 1 must reach an SSE client on replica 2.
 
 ## Roadmap

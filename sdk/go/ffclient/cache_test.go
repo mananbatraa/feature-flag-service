@@ -3,6 +3,7 @@ package ffclient_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,7 +138,7 @@ func TestRetryAfterIsHonoured(t *testing.T) {
 	c := ffclient.New(ffclient.Config{BaseURL: srv.URL, SDKKey: "k", Logger: quiet(), InitialBackoff: time.Millisecond, MaxBackoff: 5 * time.Millisecond})
 	defer c.Close()
 	waitFor(t, "first attempt", func() bool { return c.Err() != nil })
-	if _, ok := c.Err().(*ffclient.RateLimitedError); !ok {
+	if _, ok := errors.AsType[*ffclient.RateLimitedError](c.Err()); !ok {
 		t.Fatalf("Err = %v, want *RateLimitedError", c.Err())
 	}
 	time.Sleep(150 * time.Millisecond)

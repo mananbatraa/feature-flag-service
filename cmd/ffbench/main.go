@@ -29,11 +29,12 @@ func main() {
 	updates := flag.Int("updates", 30, "flag changes to measure")
 	gap := flag.Duration("gap", 100*time.Millisecond, "pause between changes")
 	jsonOut := flag.Bool("json", false, "print JSON")
+	perKey := flag.Int("clients-per-key", 50, "clients sharing one SDK key (the server rate-limits each key; default burst 100)")
 	flag.Parse()
 	if *adminURL == "" {
 		*adminURL = *url
 	}
-	if err := run(*url, *adminURL, *token, *env, *clients, *updates, *gap, *jsonOut); err != nil {
+	if err := run(*url, *adminURL, *token, *env, *clients, max(*perKey, 1), *updates, *gap, *jsonOut); err != nil {
 		fmt.Fprintln(os.Stderr, "ffbench:", err)
 		os.Exit(1)
 	}
@@ -70,12 +71,18 @@ func pct(d []time.Duration, p float64) time.Duration {
 	return d[min(len(d)-1, int(float64(len(d))*p))]
 }
 
-func run(url, adminURL, token, env string, n, updates int, gap time.Duration, jsonOut bool) error {
-	var key struct {
-		Secret string `json:"secret"`
-	}
-	if err := call(adminURL, token, "POST", "/api/v1/environments/"+env+"/keys", map[string]string{"name": "ffbench"}, &key); err != nil {
-		return err
+func run(url, adminURL, token, env string, n, perKey, updates int, gap time.Duration, jsonOut bool) error {
+	// Like real fleets (one key per service), spread clients over several
+	// keys so the per-key rate limit does not throttle the connect burst.
+	secrets := make([]string, (n+perKey-1)/perKey)
+	for i := range secrets {
+		var key struct {
+			Secret string `json:"secret"`
+		}
+		if err := call(adminURL, token, "POST", "/api/v1/environments/"+env+"/keys", map[string]string{"name": fmt.Sprintf("ffbench-%d", i)}, &key); err != nil {
+			return err
+		}
+		secrets[i] = key.Secret
 	}
 	flagKey := fmt.Sprintf("bench-%d", time.Now().UnixNano())
 	if err := call(adminURL, token, "POST", "/api/v1/flags", map[string]any{"key": flagKey}, nil); err != nil {
@@ -89,7 +96,7 @@ func run(url, adminURL, token, env string, n, updates int, gap time.Duration, js
 	var want bool
 	cs := make([]*ffclient.Client, n)
 	for i := range cs {
-		c := ffclient.New(ffclient.Config{BaseURL: url, SDKKey: key.Secret, HTTPClient: &http.Client{Transport: transport}, Logger: log})
+		c := ffclient.New(ffclient.Config{BaseURL: url, SDKKey: secrets[i/perKey], HTTPClient: &http.Client{Transport: transport}, Logger: log})
 		cs[i] = c
 		c.OnChange(func(ev ffclient.ChangeEvent) {
 			if ev.Key != flagKey {
