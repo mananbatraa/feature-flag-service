@@ -13,6 +13,18 @@ A self-hosted feature flag platform: a Go + Postgres backend, Go and TypeScript 
 - **Safety**: optimistic concurrency (a stale edit gets `409`, never a silent overwrite), strict validation with field-level errors, prerequisite cycle detection, and refusal to delete segments or flags that are still referenced.
 - **Ops**: Prometheus metrics, health/readiness probes, JSON logs, graceful shutdown, a distroless image, and a two-replica docker-compose setup.
 
+## Dashboard
+
+React + TypeScript (Vite) app served by the server itself: flag list with per-environment toggles, a targeting editor (prerequisites, individual targets, ordered rules, percentage rollouts with a live split bar), segments, SDK keys (secret shown once), an audit log with a before/after diff of every change, and a debugger that evaluates every flag for a JSON context and explains why.
+
+| Flags | Targeting editor | Audit diff |
+| --- | --- | --- |
+| ![Flag list](docs/flags.png) | ![Targeting editor](docs/targeting.png) | ![Audit diff](docs/history.png) |
+
+```bash
+cd web && npm ci && npm run dev   # proxies /api to localhost:8080
+```
+
 ## Architecture
 
 ```mermaid
@@ -70,6 +82,7 @@ sequenceDiagram
 | `internal/api/` | HTTP handlers, auth, CORS, metrics middleware, static dashboard hosting. |
 | `sdk/go/ffclient/` | Go SDK. |
 | `sdk/ts/` | TypeScript SDK (`@ffs/sdk`), works in Node 18+ and browsers. |
+| `web/` | Dashboard (React 19, React Router, TanStack Query), vitest + Playwright tests. |
 | `testdata/` | Evaluation test vectors shared by the Go engine and the TypeScript SDK. |
 | `cmd/ffserver`, `cmd/ffbench` | The server, and the update-propagation benchmark. |
 
@@ -218,6 +231,7 @@ go test -race ./...                                   # in-memory store
 FFS_TEST_DATABASE_URL=postgres://... go test -race -p 1 ./...   # also runs every store and service test on Postgres
 go test ./eval -run '^$' -fuzz FuzzEvaluate -fuzztime 30s
 cd sdk/ts && npm ci && npm test
+cd web && npm ci && npm test && npm run build && (cd .. && go build -o bin/ffserver ./cmd/ffserver) && npx playwright test
 ```
 
 - `eval`: shared vectors, distribution and stickiness of rollouts, salt independence, semver precedence, validation field paths, and a fuzz test (arbitrary flag, segment and context JSON must never panic or return an out-of-range variation).
@@ -225,8 +239,9 @@ cd sdk/ts && npm ci && npm test
 - `internal/service`: domain rules against both stores (concurrency, references, cycles, audit, key revocation, change publication).
 - `internal/api`: HTTP end to end, including SSE `put`/`patch`/`delete`, key revocation closing streams, ETags, CORS and metrics.
 - `sdk/go`, `sdk/ts`: live updates, reconnects, idle-stream watchdog, stale-patch rejection, typed variations, bootstrap/cache, and a live-server parity test.
+- `web`: vitest + Testing Library against a fake API (login, toggles, flag creation, exact PUT bodies, client-side and server validation, stale-edit conflicts), and Playwright end-to-end tests against the real server: a targeting change made in the dashboard reaches a live TypeScript SDK client in milliseconds and shows up in the audit diff; two tabs editing the same flag get a conflict instead of a silent overwrite.
 - CI also builds the Docker image and runs `scripts/compose-smoke.sh`: a toggle made on replica 1 must reach an SSE client on replica 2.
 
 ## Roadmap
 
-See [PROGRESS.md](PROGRESS.md). Next: the React dashboard (flag list, targeting editor, segments, keys, audit diff viewer) with vitest and Playwright end-to-end tests.
+See [PROGRESS.md](PROGRESS.md).

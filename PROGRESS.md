@@ -13,10 +13,15 @@ Done:
 - CI: go (race, Postgres service, fuzz, bench smoke), golangci-lint, sdk-ts (lint, typecheck, vitest, build, live integration), compose smoke (2 replicas, LISTEN/NOTIFY fan-out).
 - `cmd/ffbench` + README benchmark tables (1,000 SSE clients: p50 ~6-9 ms).
 
-Test status: Go 118 test cases (incl. subtests; Postgres variants need FFS_TEST_DATABASE_URL) all pass with -race; golangci-lint 0 issues; TS SDK 61 vitest pass (+1 live-server integration, passes locally).
+Test status (run 1 end): Go 119 test cases (incl. subtests; Postgres variants need FFS_TEST_DATABASE_URL) all pass with -race; golangci-lint 0 issues; TS SDK 61 vitest pass (+1 live-server integration, passes locally).
+
+Also done in run 1 (later):
+- `web/` dashboard: login, env switcher, flag list + toggles, create dialog, targeting editor (prereqs, targets, rules/clauses, rollouts), variations, settings (archive/delete), history with JSON diff, segments, SDK keys, audit log, debugger. 14 vitest + 4 Playwright e2e (real server + live TS SDK client) pass.
+- Dockerfile web stage (image serves dashboard), CI `web` job, screenshots in `docs/`.
+- Fixed a real race found by CI: two replicas seeding at once -> `store.WithStartupLock` (Postgres advisory lock) around bootstrap/seed.
 
 Next steps (run 2 / run 3):
-1. `web/`: React + TypeScript (Vite) dashboard: login with admin token, env switcher, flag list with per-env toggles, flag detail (variations, targeting editor: targets, rules/clauses, rollout sliders, prerequisites), segments, SDK keys (show secret once), audit log with before/after diff, evaluate debugger. vitest + Testing Library.
-2. Serve the dashboard from ffserver (`FFS_STATIC_DIR`), add a web build stage to the Dockerfile, CI job for web (lint, typecheck, vitest, build).
-3. Playwright e2e (pin @playwright/test 1.63.0 to match the sandbox Chromium): create flag, edit targeting, see live update through the TS SDK on a test page, audit entry visible.
-4. Screenshot of the dashboard in README.
+1. Dashboard: live refresh via SSE-backed admin events (now polls every 10s), environment creation UI, flag list sort/pagination, rule "duplicate" button, keyboard a11y pass.
+2. Server: rate limiting for SDK endpoints, request IDs in logs, `/sdk/v1/stream` metrics per env, per-flag "last evaluated" insights (optional).
+3. SDKs: Go SDK bootstrap file/cache like TS; publishable `sdk/ts` package README; React hook (`useFlag`) helper.
+4. Final polish + benchmark refresh.

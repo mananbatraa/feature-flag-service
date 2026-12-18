@@ -192,6 +192,24 @@ type Tx interface {
 	Publish(ctx context.Context, c Change) error
 }
 
+// Locker is implemented by stores shared between processes (Postgres) to
+// serialise startup work across replicas.
+type Locker interface {
+	WithLock(ctx context.Context, id int64, fn func() error) error
+}
+
+// StartupLockID identifies the advisory lock held while bootstrapping.
+const StartupLockID = 727274202
+
+// WithStartupLock runs fn under the store's cross-process lock if it has
+// one; an in-process store needs none.
+func WithStartupLock(ctx context.Context, s Store, fn func() error) error {
+	if l, ok := s.(Locker); ok {
+		return l.WithLock(ctx, StartupLockID, fn)
+	}
+	return fn()
+}
+
 // Store is a transactional repository with a change feed.
 type Store interface {
 	InTx(ctx context.Context, fn func(Tx) error) error

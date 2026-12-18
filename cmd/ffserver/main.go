@@ -51,10 +51,14 @@ func run() error {
 	defer st.Close()
 
 	svc := service.New(st)
-	if err := svc.Bootstrap(ctx, cfg.BootstrapEnvs); err != nil {
-		return err
-	}
-	if cfg.SeedDemo {
+	// Replicas starting together must not both bootstrap or seed.
+	err = store.WithStartupLock(ctx, st, func() error {
+		if err := svc.Bootstrap(ctx, cfg.BootstrapEnvs); err != nil {
+			return err
+		}
+		if !cfg.SeedDemo {
+			return nil
+		}
 		key, err := svc.SeedDemo(ctx, "system")
 		if err != nil {
 			return err
@@ -62,6 +66,10 @@ func run() error {
 		if key != "" {
 			log.Info("seeded demo data", "sdk_key", key)
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
 	m := metrics.New()

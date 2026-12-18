@@ -19,6 +19,9 @@ for url in $A $B; do
   done
 done
 
+# The image serves the dashboard too.
+curl -fsS "$A/" | grep -q '<div id="root">' || { echo "dashboard not served"; exit 1; }
+
 auth=(-H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json")
 key=$(curl -fsS "${auth[@]}" -X POST "$A/api/v1/environments/development/keys" -d '{"name":"smoke"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["secret"])')
 flag="smoke-$(date +%s)"

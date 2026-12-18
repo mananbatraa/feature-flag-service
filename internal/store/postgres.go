@@ -102,6 +102,21 @@ func (p *Postgres) migrate(ctx context.Context) error {
 	return nil
 }
 
+// WithLock runs fn while holding a Postgres advisory lock, so that only one
+// replica at a time runs startup work such as bootstrapping environments.
+func (p *Postgres) WithLock(ctx context.Context, id int64, fn func() error) error {
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", id); err != nil {
+		return fmt.Errorf("advisory lock: %w", err)
+	}
+	defer conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", id) //nolint:errcheck // released with the session anyway
+	return fn()
+}
+
 // InTx implements Store.
 func (p *Postgres) InTx(ctx context.Context, fn func(Tx) error) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
