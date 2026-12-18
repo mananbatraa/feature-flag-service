@@ -65,7 +65,7 @@ func (s *Subscriber) close() { s.once.Do(func() { close(s.events) }) }
 
 // Metrics are hooks for instrumentation; nil fields are ignored.
 type Metrics struct {
-	Subscribers func(delta int)
+	Subscribers func(env string, delta int)
 	Published   func(event string)
 	Dropped     func()
 }
@@ -77,9 +77,23 @@ type Hub struct {
 	metrics Metrics
 	buffer  int
 
-	mu   sync.Mutex
-	envs map[string]*envState
+	mu       sync.Mutex
+	envs     map[string]*envState
+	watchers map[*Watcher]struct{}
+	closed   bool
 }
+
+// Watcher receives a notice for every change the hub processes, in every
+// environment, whether or not an SDK has loaded it. The dashboard uses it to
+// refresh what it shows. C is closed when the watcher falls behind or the hub
+// closes; the client then reloads and watches again.
+type Watcher struct {
+	C    <-chan store.Change
+	ch   chan store.Change
+	once sync.Once
+}
+
+func (w *Watcher) close() { w.once.Do(func() { close(w.ch) }) }
 
 type envState struct {
 	rs   *eval.Ruleset // immutable; replaced on every change
@@ -93,7 +107,47 @@ func NewHub(load Loader, log *slog.Logger, buffer int, m Metrics) *Hub {
 	if buffer <= 0 {
 		buffer = 256
 	}
-	return &Hub{load: load, log: log, metrics: m, buffer: buffer, envs: map[string]*envState{}}
+	return &Hub{load: load, log: log, metrics: m, buffer: buffer, envs: map[string]*envState{}, watchers: map[*Watcher]struct{}{}}
+}
+
+// Watch registers a change watcher. Call Unwatch when done.
+func (h *Hub) Watch() *Watcher {
+	ch := make(chan store.Change, h.buffer)
+	w := &Watcher{C: ch, ch: ch}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		w.close()
+		return w
+	}
+	h.watchers[w] = struct{}{}
+	return w
+}
+
+// Unwatch removes a watcher and closes its channel.
+func (h *Hub) Unwatch(w *Watcher) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.watchers, w)
+	w.close()
+}
+
+func (h *Hub) notifyWatchers(c store.Change) {
+	for w := range h.watchers {
+		select {
+		case w.ch <- c:
+		default:
+			delete(h.watchers, w)
+			w.close()
+		}
+	}
+}
+
+// WatcherCount returns the number of change watchers (tests).
+func (h *Hub) WatcherCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.watchers)
 }
 
 func (h *Hub) state(ctx context.Context, env string) (*envState, error) {
@@ -137,7 +191,7 @@ func (h *Hub) Subscribe(ctx context.Context, env, keyID string) (*Subscriber, *e
 	s := &Subscriber{env: env, keyID: keyID, events: make(chan Event, h.buffer)}
 	st.subs[s] = struct{}{}
 	if h.metrics.Subscribers != nil {
-		h.metrics.Subscribers(1)
+		h.metrics.Subscribers(env, 1)
 	}
 	return s, st.rs, nil
 }
@@ -158,7 +212,7 @@ func (h *Hub) remove(s *Subscriber) {
 		delete(st.subs, s)
 		s.close()
 		if h.metrics.Subscribers != nil {
-			h.metrics.Subscribers(-1)
+			h.metrics.Subscribers(s.env, -1)
 		}
 	}
 }
@@ -191,6 +245,7 @@ func PutEvent(rs *eval.Ruleset) Event {
 func (h *Hub) Apply(ctx context.Context, c store.Change) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.notifyWatchers(c)
 	switch c.Kind {
 	case store.ChangeResync:
 		for env, st := range h.envs {
@@ -342,6 +397,11 @@ func (h *Hub) Run(ctx context.Context, st store.Store) {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closed = true
+	for w := range h.watchers {
+		delete(h.watchers, w)
+		w.close()
+	}
 	for _, st := range h.envs {
 		for s := range st.subs {
 			h.remove(s)

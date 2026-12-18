@@ -175,3 +175,41 @@ func TestFrame(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestWatchersSeeEveryChangeAndSlowOnesAreDropped(t *testing.T) {
+	h := NewHub(newFake(), slog.New(slog.DiscardHandler), 2, Metrics{})
+	fast, slow := h.Watch(), h.Watch()
+	ctx := context.Background()
+	// "prod" was never loaded by an SDK; watchers are told anyway.
+	for i, c := range []store.Change{
+		{Env: "prod", Kind: store.ChangeFlag, Key: "x", EnvVersion: 1},
+		{Env: "dev", Kind: store.ChangeAPIKey, Key: "k1"},
+	} {
+		h.Apply(ctx, c)
+		if got := <-fast.C; got != c {
+			t.Fatalf("change %d: got %+v", i, got)
+		}
+	}
+	// slow has not read: its buffer (2) is full, so the next change drops it.
+	h.Apply(ctx, store.Change{Env: "dev", Kind: store.ChangeSegment, Key: "s", EnvVersion: 2})
+	<-fast.C
+	n := 0
+	for range slow.C {
+		n++
+	}
+	if n != 2 {
+		t.Fatalf("slow watcher got %d buffered changes before close, want 2", n)
+	}
+	if h.WatcherCount() != 1 {
+		t.Fatalf("WatcherCount = %d, want 1", h.WatcherCount())
+	}
+	h.Unwatch(slow) // idempotent after a drop
+	h.Close()
+	if _, ok := <-fast.C; ok {
+		t.Fatal("Close did not close watcher channels")
+	}
+	late := h.Watch()
+	if _, ok := <-late.C; ok {
+		t.Fatal("watching a closed hub should return a closed channel")
+	}
+}

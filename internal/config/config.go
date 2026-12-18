@@ -23,6 +23,10 @@ type Config struct {
 	SSEHeartbeat    time.Duration
 	SSEBuffer       int
 	ShutdownTimeout time.Duration
+	// SDKRateLimit is the per-SDK-key request rate (requests/second) for
+	// the SDK endpoints; 0 disables limiting. SDKRateBurst is the bucket size.
+	SDKRateLimit float64
+	SDKRateBurst int
 }
 
 // Load reads the configuration; getenv is os.Getenv outside tests.
@@ -66,6 +70,12 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.SSEBuffer, err = strconv.Atoi(get("FFS_SSE_BUFFER", "256")); err != nil || c.SSEBuffer <= 0 {
 		errs = append(errs, errors.New("FFS_SSE_BUFFER: must be a positive integer"))
+	}
+	if c.SDKRateLimit, err = strconv.ParseFloat(get("FFS_SDK_RATE_LIMIT", "50"), 64); err != nil || c.SDKRateLimit < 0 {
+		errs = append(errs, errors.New("FFS_SDK_RATE_LIMIT: must be a non-negative number (0 disables)"))
+	}
+	if c.SDKRateBurst, err = strconv.Atoi(get("FFS_SDK_RATE_BURST", "100")); err != nil || c.SDKRateBurst <= 0 {
+		errs = append(errs, errors.New("FFS_SDK_RATE_BURST: must be a positive integer"))
 	}
 	return c, errors.Join(errs...)
 }

@@ -23,6 +23,19 @@ func TestDefaults(t *testing.T) {
 	if c.AdminTokens["0123456789abcdef"] != "alice" {
 		t.Fatal(c.AdminTokens)
 	}
+	if c.SDKRateLimit != 50 || c.SDKRateBurst != 100 {
+		t.Fatalf("rate limit defaults: %v/%d", c.SDKRateLimit, c.SDKRateBurst)
+	}
+}
+
+func TestRateLimitConfig(t *testing.T) {
+	c, err := Load(env(map[string]string{"FFS_ADMIN_TOKENS": "alice:0123456789abcdef", "FFS_SDK_RATE_LIMIT": "0", "FFS_SDK_RATE_BURST": "7"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SDKRateLimit != 0 || c.SDKRateBurst != 7 {
+		t.Fatalf("%v/%d", c.SDKRateLimit, c.SDKRateBurst)
+	}
 }
 
 func TestOverrides(t *testing.T) {
@@ -52,6 +65,8 @@ func TestErrors(t *testing.T) {
 		"bad duration":   {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SSE_HEARTBEAT": "soon"},
 		"bad buffer":     {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SSE_BUFFER": "-1"},
 		"bad bool":       {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SEED_DEMO": "maybe"},
+		"negative rate":  {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SDK_RATE_LIMIT": "-1"},
+		"bad burst":      {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SDK_RATE_BURST": "0"},
 	} {
 		if _, err := Load(env(m)); err == nil {
 			t.Errorf("%s: expected error", name)

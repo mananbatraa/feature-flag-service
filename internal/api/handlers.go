@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -334,15 +335,8 @@ func (s *Server) ruleset(w http.ResponseWriter, r *http.Request, k store.APIKey)
 // stream serves the SSE feed: a "put" with the full ruleset, then "patch"
 // and "delete" events, with comment heartbeats so proxies keep the
 // connection open and clients can detect a dead link.
-func (s *Server) stream(w http.ResponseWriter, r *http.Request, k store.APIKey) {
-	rc := http.NewResponseController(w)
-	sub, rs, err := s.hub.Subscribe(r.Context(), k.Env, k.ID)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	defer s.hub.Unsubscribe(sub)
-
+// startSSE writes the event-stream response headers and the reconnect hint.
+func startSSE(w http.ResponseWriter) error {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -350,26 +344,28 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, k store.APIKey) 
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	// Ask clients to wait a second before reconnecting after a clean close.
-	if _, err := fmt.Fprint(w, "retry: 1000\n\n"); err != nil {
-		return
-	}
-	if _, err := w.Write(stream.PutEvent(rs).Frame()); err != nil {
-		return
-	}
+	_, err := fmt.Fprint(w, "retry: 1000\n\n")
+	return err
+}
+
+// pumpSSE forwards events until the client leaves or events closes, sending
+// a comment line every heartbeat so proxies and clients see a live stream.
+func pumpSSE[T any](w http.ResponseWriter, r *http.Request, heartbeat time.Duration, events <-chan T, frame func(T) []byte) {
+	rc := http.NewResponseController(w)
 	if err := rc.Flush(); err != nil {
 		return
 	}
-	tick := time.NewTicker(s.cfg.Heartbeat)
+	tick := time.NewTicker(heartbeat)
 	defer tick.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case ev, ok := <-sub.Events():
+		case ev, ok := <-events:
 			if !ok {
 				return // dropped (slow, revoked, shutdown): client reconnects
 			}
-			if _, err := w.Write(ev.Frame()); err != nil {
+			if _, err := w.Write(frame(ev)); err != nil {
 				return
 			}
 			if err := rc.Flush(); err != nil {
@@ -384,4 +380,45 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, k store.APIKey) 
 			}
 		}
 	}
+}
+
+func (s *Server) stream(w http.ResponseWriter, r *http.Request, k store.APIKey) {
+	sub, rs, err := s.hub.Subscribe(r.Context(), k.Env, k.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	defer s.hub.Unsubscribe(sub)
+	if err := startSSE(w); err != nil {
+		return
+	}
+	if _, err := w.Write(stream.PutEvent(rs).Frame()); err != nil {
+		return
+	}
+	pumpSSE(w, r, s.cfg.Heartbeat, sub.Events(), stream.Event.Frame)
+}
+
+// adminEvents streams a "change" event for every committed change to flags,
+// segments and SDK keys, in every environment, so dashboards refresh what
+// they show without polling. A "ready" event is sent first: a client that
+// reconnects should refetch, because changes made while it was away are not
+// replayed. A change of kind "resync" means notifications may have been
+// lost and everything should be reloaded.
+func (s *Server) adminEvents(w http.ResponseWriter, r *http.Request, _ string) {
+	wt := s.hub.Watch()
+	defer s.hub.Unwatch(wt)
+	if s.metrics != nil {
+		s.metrics.AdminWatchers.Inc()
+		defer s.metrics.AdminWatchers.Dec()
+	}
+	if err := startSSE(w); err != nil {
+		return
+	}
+	if _, err := fmt.Fprint(w, "event: ready\ndata: {}\n\n"); err != nil {
+		return
+	}
+	pumpSSE(w, r, s.cfg.Heartbeat, wt.C, func(c store.Change) []byte {
+		b, _ := json.Marshal(c)
+		return stream.Event{Name: "change", Data: b}.Frame()
+	})
 }

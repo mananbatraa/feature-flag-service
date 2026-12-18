@@ -9,14 +9,17 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mananbatraa/feature-flag-service/eval"
 	"github.com/mananbatraa/feature-flag-service/internal/metrics"
+	"github.com/mananbatraa/feature-flag-service/internal/ratelimit"
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
@@ -35,6 +38,10 @@ type Config struct {
 	// CORSOrigins lists origins allowed to call the admin API from a
 	// browser ("*" for any). SDK endpoints allow any origin.
 	CORSOrigins []string
+	// SDKRateLimit is the per-SDK-key request rate (requests/second) on the
+	// SDK endpoints; 0 disables limiting. SDKRateBurst is the bucket size.
+	SDKRateLimit float64
+	SDKRateBurst int
 }
 
 // Server wires handlers to the service and hub.
@@ -45,6 +52,7 @@ type Server struct {
 	st      store.Store
 	log     *slog.Logger
 	metrics *metrics.Metrics
+	limiter *ratelimit.Limiter
 }
 
 // New returns a Server.
@@ -52,7 +60,8 @@ func New(cfg Config, svc *service.Service, hub *stream.Hub, st store.Store, log 
 	if cfg.Heartbeat <= 0 {
 		cfg.Heartbeat = 15 * time.Second
 	}
-	return &Server{cfg: cfg, svc: svc, hub: hub, st: st, log: log, metrics: m}
+	return &Server{cfg: cfg, svc: svc, hub: hub, st: st, log: log, metrics: m,
+		limiter: ratelimit.New(cfg.SDKRateLimit, cfg.SDKRateBurst)}
 }
 
 // Handler returns the root handler.
@@ -84,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	admin("DELETE /api/v1/environments/{env}/keys/{id}", s.revokeKey)
 	admin("POST /api/v1/environments/{env}/evaluate", s.adminEvaluate)
 	admin("GET /api/v1/audit", s.listAudit)
+	admin("GET /api/v1/events", s.adminEvents)
 
 	sdk := func(pattern string, h func(w http.ResponseWriter, r *http.Request, key store.APIKey)) {
 		mux.Handle(pattern, s.requireSDKKey(h))
@@ -117,7 +127,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		static.ServeHTTP(w, r)
 	})
-	return s.recover(s.observe(s.cors(mux)))
+	return requestID(s.recover(s.observe(s.cors(mux))))
 }
 
 // spa serves files from dir and falls back to index.html for client-side
@@ -186,7 +196,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 			s.metrics.Observe(route, sw.code, d, streaming)
 		}
 		if route != "GET /healthz" && route != "GET /metrics" {
-			s.log.Debug("request", "method", r.Method, "path", r.URL.Path, "route", route, "status", sw.code, "duration", d)
+			s.logger(r).Debug("request", "method", r.Method, "path", r.URL.Path, "route", route, "status", sw.code, "duration", d)
 		}
 	})
 }
@@ -198,7 +208,7 @@ func (s *Server) recover(next http.Handler) http.Handler {
 				if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(v)
 				}
-				s.log.Error("panic in handler", "path", r.URL.Path, "panic", v)
+				s.logger(r).Error("panic in handler", "path", r.URL.Path, "panic", v)
 				writeError(w, http.StatusInternalServerError, "internal", "internal error")
 			}
 		}()
@@ -225,9 +235,9 @@ func (s *Server) cors(next http.Handler) http.Handler {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-None-Match, Last-Event-ID")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-None-Match, Last-Event-ID, X-Request-ID")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			h.Set("Access-Control-Expose-Headers", "ETag")
+			h.Set("Access-Control-Expose-Headers", "ETag, Retry-After, X-Request-ID")
 			h.Set("Access-Control-Max-Age", "600")
 		}
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
@@ -277,6 +287,15 @@ func (s *Server) requireSDKKey(h func(http.ResponseWriter, *http.Request, store.
 			s.fail(w, r, err)
 			return
 		}
+		if ok, wait := s.limiter.Allow(k.ID); !ok {
+			if s.metrics != nil {
+				s.metrics.RateLimited.WithLabelValues(r.Pattern).Inc()
+			}
+			secs := int(math.Ceil(wait.Seconds()))
+			w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests for this SDK key; retry later")
+			return
+		}
 		h(w, r, k)
 	})
 }
@@ -323,7 +342,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, r.Context().Err()):
 		// Client went away; nothing useful to send.
 	default:
-		s.log.Error("request failed", "path", r.URL.Path, "err", err)
+		s.logger(r).Error("request failed", "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 	}
 }

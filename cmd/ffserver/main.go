@@ -81,10 +81,12 @@ func run() error {
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: api.New(api.Config{
-			AdminTokens: cfg.AdminTokens,
-			StaticDir:   cfg.StaticDir,
-			Heartbeat:   cfg.SSEHeartbeat,
-			CORSOrigins: cfg.CORSOrigins,
+			AdminTokens:  cfg.AdminTokens,
+			StaticDir:    cfg.StaticDir,
+			Heartbeat:    cfg.SSEHeartbeat,
+			CORSOrigins:  cfg.CORSOrigins,
+			SDKRateLimit: cfg.SDKRateLimit,
+			SDKRateBurst: cfg.SDKRateBurst,
 		}, svc, hub, st, log, m).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

@@ -18,7 +18,9 @@ type Metrics struct {
 	Registry      *prometheus.Registry
 	requests      *prometheus.CounterVec
 	latency       *prometheus.HistogramVec
-	streams       prometheus.Gauge
+	streams       *prometheus.GaugeVec
+	RateLimited   *prometheus.CounterVec
+	AdminWatchers prometheus.Gauge
 	events        *prometheus.CounterVec
 	dropped       prometheus.Counter
 	Evaluations   *prometheus.CounterVec
@@ -37,8 +39,14 @@ func New() *Metrics {
 			Name: "ffs_http_request_duration_seconds", Help: "HTTP request latency by route (streams excluded).",
 			Buckets: []float64{.0005, .001, .0025, .005, .01, .025, .05, .1, .25, .5, 1},
 		}, []string{"route"}),
-		streams: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "ffs_sse_connections", Help: "Open SDK streaming connections.",
+		streams: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "ffs_sse_connections", Help: "Open SDK streaming connections, by environment.",
+		}, []string{"env"}),
+		RateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "ffs_sdk_rate_limited_total", Help: "SDK requests rejected with 429, by route.",
+		}, []string{"route"}),
+		AdminWatchers: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "ffs_admin_event_streams", Help: "Open dashboard change-event streams.",
 		}),
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "ffs_sse_events_total", Help: "Events fanned out to SDK streams, by event type.",
@@ -53,7 +61,7 @@ func New() *Metrics {
 			Name: "ffs_changes_total", Help: "Committed changes applied to the in-memory rulesets, by kind.",
 		}, []string{"kind"}),
 	}
-	r.MustRegister(m.requests, m.latency, m.streams, m.events, m.dropped, m.Evaluations, m.ConfigChanges,
+	r.MustRegister(m.requests, m.latency, m.streams, m.RateLimited, m.AdminWatchers, m.events, m.dropped, m.Evaluations, m.ConfigChanges,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -61,7 +69,7 @@ func New() *Metrics {
 // HubMetrics adapts the collectors to the hub's hooks.
 func (m *Metrics) HubMetrics() stream.Metrics {
 	return stream.Metrics{
-		Subscribers: func(d int) { m.streams.Add(float64(d)) },
+		Subscribers: func(env string, d int) { m.streams.WithLabelValues(env).Add(float64(d)) },
 		Published:   func(ev string) { m.events.WithLabelValues(ev).Inc() },
 		Dropped:     func() { m.dropped.Inc() },
 	}

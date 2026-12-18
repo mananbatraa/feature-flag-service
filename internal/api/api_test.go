@@ -33,6 +33,11 @@ type env struct {
 
 func newEnv(t *testing.T, static string) *env {
 	t.Helper()
+	return newEnvWith(t, func(c *api.Config) { c.StaticDir = static })
+}
+
+func newEnvWith(t *testing.T, configure func(*api.Config)) *env {
+	t.Helper()
 	st := store.NewMemory()
 	svc := service.New(st)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -44,12 +49,13 @@ func newEnv(t *testing.T, static string) *env {
 	hub := stream.NewHub(svc, log, 64, m.HubMetrics())
 	done := make(chan struct{})
 	go func() { hub.Run(ctx, st); close(done) }()
-	h := api.New(api.Config{
+	cfg := api.Config{
 		AdminTokens: map[string]string{adminToken: "tester"},
 		Heartbeat:   50 * time.Millisecond,
-		StaticDir:   static,
 		CORSOrigins: []string{"http://localhost:5173"},
-	}, svc, hub, st, log, m).Handler()
+	}
+	configure(&cfg)
+	h := api.New(cfg, svc, hub, st, log, m).Handler()
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		cancel()
