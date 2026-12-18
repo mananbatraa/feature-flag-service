@@ -1,0 +1,203 @@
+// Package store persists environments, flags, segments, API keys and the
+// audit log. Business rules live in internal/service; a store only offers
+// transactional reads and writes plus a change feed, so the in-memory and
+// Postgres implementations stay small and are checked by one contract suite
+// (internal/store/storetest).
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/mananbatraa/feature-flag-service/eval"
+)
+
+// Errors returned by stores.
+var (
+	ErrNotFound = errors.New("not found")
+	// ErrConflict means a resource with that key already exists.
+	ErrConflict = errors.New("already exists")
+	// ErrStale means an optimistic version check failed.
+	ErrStale = errors.New("version mismatch")
+)
+
+// Environment is a deployment stage such as development or production.
+// Version increases on every change to anything in the environment, and an
+// item's version is the environment version at its last change, so SDKs can
+// order updates by a single counter.
+type Environment struct {
+	Key       string    `json:"key"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color,omitempty"`
+	Version   int64     `json:"version"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// FlagMeta is the environment-independent part of a flag.
+type FlagMeta struct {
+	Key         string           `json:"key"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Kind        eval.Kind        `json:"kind"`
+	Variations  []eval.Variation `json:"variations"`
+	Tags        []string         `json:"tags"`
+	Archived    bool             `json:"archived"`
+	CreatedAt   time.Time        `json:"createdAt"`
+	UpdatedAt   time.Time        `json:"updatedAt"`
+}
+
+// EnvConfig is a flag's targeting in one environment.
+type EnvConfig struct {
+	Enabled       bool                `json:"enabled"`
+	OffVariation  int                 `json:"offVariation"`
+	Fallthrough   eval.Serve          `json:"fallthrough"`
+	Targets       []eval.Target       `json:"targets"`
+	Rules         []eval.Rule         `json:"rules"`
+	Prerequisites []eval.Prerequisite `json:"prerequisites"`
+	Salt          string              `json:"salt"`
+	Version       int64               `json:"version"`
+	UpdatedAt     time.Time           `json:"updatedAt"`
+}
+
+// ToEval merges a flag definition and its environment config into the
+// evaluable form served to SDKs.
+func ToEval(m FlagMeta, c EnvConfig) eval.Flag {
+	return eval.Flag{
+		Key:           m.Key,
+		Kind:          m.Kind,
+		Variations:    m.Variations,
+		Enabled:       c.Enabled,
+		OffVariation:  c.OffVariation,
+		Fallthrough:   c.Fallthrough,
+		Targets:       c.Targets,
+		Rules:         c.Rules,
+		Prerequisites: c.Prerequisites,
+		Salt:          c.Salt,
+		Version:       c.Version,
+		Archived:      m.Archived,
+	}
+}
+
+// Segment is a segment stored in one environment.
+type Segment struct {
+	eval.Segment
+	Env       string    `json:"env"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// APIKey authenticates SDKs for one environment. Only a SHA-256 hash of the
+// secret is stored; Prefix is kept to recognise a key in the dashboard.
+type APIKey struct {
+	ID        string     `json:"id"`
+	Env       string     `json:"env"`
+	Name      string     `json:"name"`
+	Prefix    string     `json:"prefix"`
+	Hash      string     `json:"-"`
+	CreatedAt time.Time  `json:"createdAt"`
+	RevokedAt *time.Time `json:"revokedAt,omitempty"`
+}
+
+// AuditEntry records one change: who, what, and the state before and after.
+type AuditEntry struct {
+	ID           int64           `json:"id"`
+	At           time.Time       `json:"at"`
+	Actor        string          `json:"actor"`
+	Action       string          `json:"action"`
+	ResourceType string          `json:"resourceType"`
+	ResourceKey  string          `json:"resourceKey"`
+	Env          string          `json:"env,omitempty"`
+	Comment      string          `json:"comment,omitempty"`
+	Before       json.RawMessage `json:"before,omitempty"`
+	After        json.RawMessage `json:"after,omitempty"`
+}
+
+// AuditFilter narrows ListAudit. Zero fields match everything; results are
+// newest first, and BeforeID pages backwards.
+type AuditFilter struct {
+	ResourceType string
+	ResourceKey  string
+	Env          string
+	Actor        string
+	BeforeID     int64
+	Limit        int
+}
+
+// ChangeKind says what a Change is about.
+type ChangeKind string
+
+// Change kinds.
+const (
+	ChangeFlag    ChangeKind = "flag"
+	ChangeSegment ChangeKind = "segment"
+	ChangeAPIKey  ChangeKind = "apikey"
+	// ChangeResync is delivered by Listen after the change feed reconnects:
+	// notifications may have been missed, so consumers reload everything.
+	ChangeResync ChangeKind = "resync"
+)
+
+// Change is published, after commit, for every write that SDKs must see.
+type Change struct {
+	Env        string     `json:"env"`
+	Kind       ChangeKind `json:"kind"`
+	Key        string     `json:"key"`
+	Deleted    bool       `json:"deleted,omitempty"`
+	EnvVersion int64      `json:"envVersion"`
+}
+
+// Tx is a unit of work. Writes become visible, and their Changes are
+// delivered to listeners, only if the function passed to InTx returns nil.
+type Tx interface {
+	ListEnvironments(ctx context.Context) ([]Environment, error)
+	GetEnvironment(ctx context.Context, key string) (Environment, error)
+	InsertEnvironment(ctx context.Context, e Environment) error
+	// BumpEnvironment increments and returns the environment version. Call
+	// it first in a write: it also serialises writers per environment.
+	BumpEnvironment(ctx context.Context, key string) (int64, error)
+
+	ListFlags(ctx context.Context) ([]FlagMeta, error)
+	GetFlag(ctx context.Context, key string) (FlagMeta, error)
+	InsertFlag(ctx context.Context, f FlagMeta) error
+	UpdateFlag(ctx context.Context, f FlagMeta) error
+	DeleteFlag(ctx context.Context, key string) error
+
+	GetConfig(ctx context.Context, flag, env string) (EnvConfig, error)
+	// ConfigsByEnv returns every flag's config in env, keyed by flag key.
+	ConfigsByEnv(ctx context.Context, env string) (map[string]EnvConfig, error)
+	// ConfigsByFlag returns a flag's config in every environment, keyed by env.
+	ConfigsByFlag(ctx context.Context, flag string) (map[string]EnvConfig, error)
+	// PutConfig inserts (prevVersion 0) or replaces a config whose stored
+	// version is prevVersion; otherwise it returns ErrStale.
+	PutConfig(ctx context.Context, flag, env string, c EnvConfig, prevVersion int64) error
+
+	ListSegments(ctx context.Context, env string) ([]Segment, error)
+	GetSegment(ctx context.Context, env, key string) (Segment, error)
+	// PutSegment inserts (prevVersion 0, ErrConflict if it exists) or
+	// replaces a segment whose stored version is prevVersion (else ErrStale).
+	PutSegment(ctx context.Context, s Segment, prevVersion int64) error
+	DeleteSegment(ctx context.Context, env, key string) error
+
+	InsertAPIKey(ctx context.Context, k APIKey) error
+	ListAPIKeys(ctx context.Context, env string) ([]APIKey, error)
+	GetAPIKey(ctx context.Context, id string) (APIKey, error)
+	GetAPIKeyByHash(ctx context.Context, hash string) (APIKey, error)
+	RevokeAPIKey(ctx context.Context, id string, at time.Time) error
+
+	InsertAudit(ctx context.Context, e AuditEntry) error
+	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
+
+	// Publish queues a change for delivery after commit.
+	Publish(ctx context.Context, c Change) error
+}
+
+// Store is a transactional repository with a change feed.
+type Store interface {
+	InTx(ctx context.Context, fn func(Tx) error) error
+	// Listen calls fn for every committed Change, from this process or (for
+	// Postgres) any other server sharing the database, until ctx ends.
+	Listen(ctx context.Context, fn func(Change)) error
+	Ping(ctx context.Context) error
+	Close()
+}
