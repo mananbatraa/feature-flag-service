@@ -1,5 +1,23 @@
 # Progress (handoff between build runs)
 
+## Status: finished (Dec 18, run 3, 11:50 PM IST, final)
+
+The Dec 18 slot is over; the build schedule moves on to sql-query-engine. Ideas left for later are listed under "Possible follow-ups".
+
+Run 3 (final polish):
+- Flag list: sortable Flag / Updated / On columns (`sortFlags` in `web/src/lib/targeting.ts`, `aria-sort` headers, choice kept in `localStorage` under `ffs.flagSort`; "updated" and "on" look at the selected environment, ties break on the key).
+- Targeting editor: "Duplicate" button per rule (fresh rule id, deep-copied conditions and rollout), `Ctrl/⌘+S` saves from anywhere in the editor, `beforeunload` warning while there are unsaved edits.
+- Tests: 4 unit (sort + duplicate), 2 component (sorting + persisted choice; duplicate + Ctrl+S PUT body), 1 Playwright e2e against the real server.
+- Refreshed `docs/flags.png` (Live badge, sort headers); README dashboard and testing sections updated.
+
+Test status (run 3 end): Go all packages pass with `-race` (in-memory; Postgres variants run in CI); TS SDK 66 vitest pass (+1 live-server integration in CI); web 29 vitest + 7 Playwright e2e pass; web typecheck + lint clean. No Go code changed this run (golangci-lint 0 issues at run 2).
+
+## Possible follow-ups
+
+1. Per-flag "last evaluated" insights from `/sdk/v1/evaluate` and SDK event batches.
+2. Scheduled changes (turn a flag on at a time) and approval workflow for production.
+3. Keyboard reordering of rules (Alt+↑/↓) and an undo for deleted rules.
+
 ## Dec 18, run 2 (5:50 PM IST): live dashboard, rate limiting, SDK cache, React hooks
 
 Done:
@@ -18,7 +36,7 @@ Test status (run 2 end): Go all packages pass with -race (in-memory; Postgres va
 - `eval/` engine (14 operators, segments, prerequisites, murmur3 rollouts) with shared vectors passing in Go and TS; Postgres + memory stores with a contract suite; service layer with audit + optimistic versions; SSE hub; admin + SDK API; Go and TS SDKs; React dashboard; Dockerfile with web stage; 2-replica compose smoke; CI (go+pg, lint, sdk-ts, web+Playwright, compose); `cmd/ffbench`.
 - End of run 1: Go 119 test cases, TS SDK 61 vitest, web 14 vitest + 4 Playwright.
 
-## Next steps (run 3, final: 11:50 PM)
+## Plan written at the end of run 2 (done in run 3)
 
 1. Polish pass: keyboard a11y of the targeting editor, flag list sort, rule "duplicate" button.
 2. Optional: per-flag "last evaluated" insights from `/sdk/v1/evaluate`.
