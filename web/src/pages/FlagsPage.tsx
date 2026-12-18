@@ -4,7 +4,8 @@ import { Link, useNavigate } from "react-router";
 import { api } from "../api/client";
 import type { Flag, Kind, Variation } from "../api/types";
 import { EnvDot, ErrorBox, Empty, Modal, Switch, timeAgo } from "../components/ui";
-import { describeServe, splitList } from "../lib/targeting";
+import { describeServe, slug, splitList } from "../lib/targeting";
+import { usePollInterval } from "../live";
 import { useEnv } from "../state";
 
 export function FlagsPage() {
@@ -15,7 +16,8 @@ export function FlagsPage() {
   const [tag, setTag] = useState("");
   const [archived, setArchived] = useState(false);
   const [creating, setCreating] = useState(false);
-  const { data: flags = [], isLoading, error } = useQuery({ queryKey: ["flags", archived], queryFn: () => api.flags(archived), refetchInterval: 10_000 });
+  const poll = usePollInterval();
+  const { data: flags = [], isLoading, error } = useQuery({ queryKey: ["flags", archived], queryFn: () => api.flags(archived), refetchInterval: poll });
 
   const toggle = useMutation({
     mutationFn: ({ key, enabled }: { key: string; enabled: boolean }) => api.toggle(key, env, enabled),
@@ -116,13 +118,6 @@ export function FlagsPage() {
     </div>
   );
 }
-
-const slug = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 100);
 
 export function parseVariationValue(kind: Kind, text: string): Variation["value"] {
   if (kind === "string") return text;

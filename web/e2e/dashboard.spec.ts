@@ -68,6 +68,7 @@ test("a targeting change made in the dashboard reaches a live SDK and the audit 
 });
 
 test("conflicting edits from two tabs are detected, not overwritten", async ({ browser }) => {
+  // (An untouched editor simply reloads to the newer version; see TargetingEditor.)
   const ctx = await browser.newContext();
   const a = await ctx.newPage();
   await signIn(a);
@@ -75,11 +76,14 @@ test("conflicting edits from two tabs are detected, not overwritten", async ({ b
   const b = await ctx.newPage();
   await b.goto("/flags/banner-text");
 
+  // b starts an edit; a saves first.
+  await b.getByLabel("Off variation").selectOption({ label: "Beta" });
   await a.getByLabel("Default rule: serve").selectOption({ label: "Sale" });
   await a.getByRole("button", { name: "Save changes" }).click();
   await expect(a.getByText(/^Saved\./)).toBeVisible();
 
-  await b.getByLabel("Off variation").selectOption({ label: "Beta" });
+  // Live events warn b while still editing, and saving is refused, not merged blindly.
+  await expect(b.getByText("Someone else saved this flag while you were editing")).toBeVisible({ timeout: 3000 });
   await b.getByRole("button", { name: "Save changes" }).click();
   await expect(b.getByRole("alert")).toContainText("Someone else changed this");
   await ctx.close();
@@ -95,4 +99,30 @@ test("SDK keys: the secret is shown once and revoking it works", async ({ page }
   const row = page.getByRole("row").filter({ hasText: "e2e-revoke" });
   await row.getByRole("button", { name: "Revoke" }).click();
   await expect(row).toContainText("revoked");
+});
+
+test("a change in one browser shows up in another within moments (live events, no reload)", async ({ browser, request }) => {
+  const flagKey = `live-${Date.now()}`;
+  await request.post("/api/v1/flags", { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` }, data: { key: flagKey, kind: "boolean" } });
+  const [a, b] = [await browser.newPage(), await browser.newPage()];
+  await signIn(a);
+  await signIn(b);
+  await expect(b.getByRole("status")).toHaveText("Live");
+  const swA = a.getByRole("switch", { name: `Toggle ${flagKey} in development` });
+  const swB = b.getByRole("switch", { name: `Toggle ${flagKey} in development` });
+  await expect(swB).toHaveAttribute("aria-checked", "false");
+  await swA.click();
+  await expect(swA).toHaveAttribute("aria-checked", "true");
+  // Polling would take 10s; the event stream makes it near-immediate.
+  await expect(swB).toHaveAttribute("aria-checked", "true", { timeout: 3000 });
+});
+
+test("creating an environment adds it to the switcher", async ({ page }) => {
+  await signIn(page);
+  const name = `QA ${Date.now()}`;
+  await page.getByRole("button", { name: "New environment" }).click();
+  const dialog = page.getByRole("dialog", { name: "New environment" });
+  await dialog.getByLabel("Name").fill(name);
+  await dialog.getByRole("button", { name: "Create environment" }).click();
+  await expect(page.getByLabel("Environment").locator("option:checked")).toHaveText(name);
 });

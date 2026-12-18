@@ -222,3 +222,11 @@ export function describeServe(s: Serve, variations: Variation[]): string {
   }
   return variationLabel(variations[s.variation ?? 0], s.variation ?? 0);
 }
+
+/** Turns a display name into a resource key (lowercase, [a-z0-9._-]). */
+export const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 100);

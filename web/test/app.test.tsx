@@ -37,6 +37,12 @@ function fakeServer() {
     },
   };
   const calls: { method: string; path: string; body: unknown }[] = [];
+  const envs = [
+    { key: "development", name: "Development", color: "#3b82f6", version: 1, createdAt: "" },
+    { key: "production", name: "Production", color: "#ef4444", version: 1, createdAt: "" },
+  ];
+  let liveEvents = false;
+  let pushEvent: ((name: string, data: unknown) => void) | null = null;
   let nextPut: { status: number; body: unknown } | null = null;
   const json = (status: number, body: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -50,13 +56,23 @@ function fakeServer() {
     const p = url.pathname;
     let m: RegExpMatchArray | null;
     if (p === "/api/v1/me") return json(200, { actor: "alice" });
-    if (p === "/api/v1/environments")
-      return json(200, {
-        items: [
-          { key: "development", name: "Development", color: "#3b82f6", version: 1, createdAt: "" },
-          { key: "production", name: "Production", color: "#ef4444", version: 1, createdAt: "" },
-        ],
+    if (p === "/api/v1/environments" && method === "POST") {
+      const e = { key: body.key, name: body.name, color: body.color, version: 1, createdAt: "" };
+      envs.push(e);
+      for (const f of Object.values(flags)) f.environments[e.key] = cfg();
+      return json(201, e);
+    }
+    if (p === "/api/v1/environments") return json(200, { items: envs });
+    if (p === "/api/v1/events") {
+      if (!liveEvents) return json(404, { error: { code: "not_found", message: "no such endpoint" } });
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          pushEvent = (name, data) => c.enqueue(new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`));
+          pushEvent("ready", {});
+        },
       });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }
     if (p === "/api/v1/flags" && method === "GET") return json(200, { items: Object.values(flags).filter((f) => f.archived === (url.searchParams.get("archived") === "true")) });
     if (p === "/api/v1/flags" && method === "POST") {
       const f: Flag = { key: body.key, name: body.name || body.key, description: "", kind: body.kind, variations: body.variations ?? [{ value: true }, { value: false }], tags: body.tags, archived: false, createdAt: "", updatedAt: "", environments: { development: cfg(), production: cfg() } };
@@ -87,7 +103,19 @@ function fakeServer() {
     if (p === "/api/v1/audit") return json(200, { items: [], nextBefore: "" });
     return json(404, { error: { code: "not_found", message: "no such endpoint " + p } });
   });
-  return { flags, calls, fetchMock, failNextPut: (status: number, body: unknown) => (nextPut = { status, body }) };
+  return {
+    flags,
+    envs,
+    calls,
+    fetchMock,
+    failNextPut: (status: number, body: unknown) => (nextPut = { status, body }),
+    enableLive: () => (liveEvents = true),
+    push: (name: string, data: unknown) => {
+      if (!pushEvent) throw new Error("no events stream open");
+      pushEvent(name, data);
+    },
+    streamOpen: () => pushEvent !== null,
+  };
 }
 
 let srv: ReturnType<typeof fakeServer>;
@@ -210,5 +238,41 @@ describe("dashboard", () => {
     renderApp();
     expect(await screen.findByLabelText("Admin token")).toBeInTheDocument();
     expect(localStorage.getItem("ffs.adminToken")).toBeNull();
+  });
+
+  it("creates an environment and switches to it", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByText("New checkout");
+    await user.click(screen.getByRole("button", { name: "New environment" }));
+    const dialog = screen.getByRole("dialog", { name: "New environment" });
+    await user.type(within(dialog).getByLabelText("Name"), "QA Europe");
+    expect(within(dialog).getByLabelText("Key")).toHaveValue("qa-europe");
+    await user.click(within(dialog).getByRole("button", { name: "Create environment" }));
+    await waitFor(() => expect(screen.getByLabelText("Environment")).toHaveValue("qa-europe"));
+    expect(srv.calls.find((c) => c.method === "POST" && c.path === "/api/v1/environments")?.body).toMatchObject({ key: "qa-europe", name: "QA Europe" });
+    expect(await screen.findByRole("switch", { name: "Toggle new-checkout in qa-europe" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("shows changes made elsewhere as soon as the event stream reports them", async () => {
+    srv.enableLive();
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    renderApp();
+    await screen.findByText("New checkout");
+    expect(await screen.findByRole("status")).toHaveTextContent("Live");
+    const sw = () => screen.getByRole("switch", { name: "Toggle new-checkout in development" });
+    expect(sw()).toHaveAttribute("aria-checked", "false");
+    // Someone else turns the flag on; polling is off in tests, so only the event can refresh the page.
+    srv.flags["new-checkout"]!.environments.development!.enabled = true;
+    srv.push("change", { env: "development", kind: "flag", key: "new-checkout", envVersion: 2 });
+    await waitFor(() => expect(sw()).toHaveAttribute("aria-checked", "true"));
+  });
+
+  it("falls back to polling when the event stream is unavailable", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    renderApp();
+    await screen.findByText("New checkout");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Polling"));
   });
 });

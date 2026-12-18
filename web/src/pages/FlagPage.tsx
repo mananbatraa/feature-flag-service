@@ -7,6 +7,7 @@ import { AuditList } from "../components/AuditList";
 import { TargetingEditor } from "../components/TargetingEditor";
 import { EnvDot, ErrorBox, Switch } from "../components/ui";
 import { splitList, variationLabel } from "../lib/targeting";
+import { usePollInterval } from "../live";
 import { useEnv } from "../state";
 
 type Tab = "targeting" | "variations" | "settings" | "history";
@@ -16,7 +17,8 @@ export function FlagPage() {
   const { env, current } = useEnv();
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("targeting");
-  const { data: flag, error, isLoading } = useQuery({ queryKey: ["flag", key], queryFn: () => api.flag(key), refetchInterval: 10_000 });
+  const poll = usePollInterval();
+  const { data: flag, error, isLoading } = useQuery({ queryKey: ["flag", key], queryFn: () => api.flag(key), refetchInterval: poll });
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => api.toggle(key, env, enabled),
     onSuccess: () => {
