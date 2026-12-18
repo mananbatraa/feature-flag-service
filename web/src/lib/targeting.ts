@@ -230,3 +230,44 @@ export const slug = (s: string) =>
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 100);
+
+export type FlagSortKey = "name" | "key" | "updated" | "status";
+export interface FlagSort {
+  by: FlagSortKey;
+  dir: "asc" | "desc";
+}
+
+/** Orders flags for the list view. "updated" and "status" look at the given
+ * environment; ties fall back to the flag key so the order is stable. */
+export function sortFlags<T extends { key: string; name: string; updatedAt: string; environments: Record<string, { enabled: boolean; updatedAt: string } | undefined> }>(
+  flags: readonly T[],
+  sort: FlagSort,
+  env: string,
+): T[] {
+  const updated = (f: T) => Date.parse(f.environments[env]?.updatedAt ?? f.updatedAt) || 0;
+  const cmp = (a: T, b: T): number => {
+    switch (sort.by) {
+      case "name":
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+      case "key":
+        return 0;
+      case "updated":
+        return updated(a) - updated(b);
+      case "status":
+        return Number(a.environments[env]?.enabled ?? false) - Number(b.environments[env]?.enabled ?? false);
+    }
+  };
+  const sign = sort.dir === "asc" ? 1 : -1;
+  return [...flags].sort((a, b) => sign * (cmp(a, b) || a.key.localeCompare(b.key)));
+}
+
+/** Copies a rule for the "Duplicate" button: new id, deep-copied clauses. */
+export function duplicateRule(r: RuleForm): RuleForm {
+  return {
+    ...r,
+    id: newRuleId(),
+    description: r.description ? `${r.description} (copy)` : "",
+    clauses: r.clauses.map((c) => ({ ...c })),
+    serve: { ...r.serve, percents: [...r.serve.percents] },
+  };
+}

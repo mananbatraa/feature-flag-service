@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { EnvConfig, Flag } from "../api/types";
-import { emptyClause, fromForm, newRuleId, serveToForm, toForm, variationLabel, type RuleForm, type TargetingForm } from "../lib/targeting";
+import { duplicateRule, emptyClause, fromForm, newRuleId, serveToForm, toForm, variationLabel, type RuleForm, type TargetingForm } from "../lib/targeting";
 import { ClauseEditor } from "./ClauseEditor";
 import { ServeEditor } from "./ServeEditor";
 import { ErrorBox, Switch } from "./ui";
@@ -53,8 +53,30 @@ export function TargetingEditor({ flag, env, config }: { flag: Flag; env: string
     update({ rules });
   };
 
+  const canSave = dirty && !save.isPending;
+  // Warn before a reload or tab close would throw away unsaved edits.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const submit = () => {
+    setError(null);
+    save.mutate();
+  };
+
   return (
-    <div className="stack">
+    <div
+      className="stack"
+      onKeyDown={(e) => {
+        // Ctrl/Cmd+S saves from anywhere inside the editor.
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          if (canSave) submit();
+        }
+      }}
+    >
       <div className="panel">
         <div className="row">
           <Switch label="Targeting enabled" checked={form.enabled} onChange={(enabled) => update({ enabled })} />
@@ -139,6 +161,9 @@ export function TargetingEditor({ flag, env, config }: { flag: Flag; env: string
               <button type="button" className="link" disabled={i === form.rules.length - 1} onClick={() => moveRule(i, 1)} aria-label={`Move rule ${i + 1} down`}>
                 ↓
               </button>
+              <button type="button" className="link" onClick={() => update({ rules: [...form.rules.slice(0, i + 1), duplicateRule(r), ...form.rules.slice(i + 1)] })} aria-label={`Duplicate rule ${i + 1}`}>
+                Duplicate
+              </button>
               <button type="button" className="link" style={{ color: "var(--danger)" }} onClick={() => update({ rules: form.rules.filter((_, j) => j !== i) })}>
                 Delete rule
               </button>
@@ -195,11 +220,9 @@ export function TargetingEditor({ flag, env, config }: { flag: Flag; env: string
         <button
           type="button"
           className="primary"
-          disabled={!dirty || save.isPending}
-          onClick={() => {
-            setError(null);
-            save.mutate();
-          }}
+          disabled={!canSave}
+          onClick={submit}
+          title="Save changes (Ctrl/⌘+S)"
         >
           {save.isPending ? "Saving…" : "Save changes"}
         </button>

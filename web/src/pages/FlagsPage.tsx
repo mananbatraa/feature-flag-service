@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api/client";
 import type { Flag, Kind, Variation } from "../api/types";
 import { EnvDot, ErrorBox, Empty, Modal, Switch, timeAgo } from "../components/ui";
-import { describeServe, slug, splitList } from "../lib/targeting";
+import { describeServe, slug, sortFlags, splitList, type FlagSort, type FlagSortKey } from "../lib/targeting";
 import { usePollInterval } from "../live";
 import { useEnv } from "../state";
 
@@ -16,6 +16,7 @@ export function FlagsPage() {
   const [tag, setTag] = useState("");
   const [archived, setArchived] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [sort, setSort] = useState<FlagSort>(loadSort);
   const poll = usePollInterval();
   const { data: flags = [], isLoading, error } = useQuery({ queryKey: ["flags", archived], queryFn: () => api.flags(archived), refetchInterval: poll });
 
@@ -25,11 +26,24 @@ export function FlagsPage() {
   });
 
   const tags = useMemo(() => [...new Set(flags.flatMap((f) => f.tags ?? []))].sort(), [flags]);
-  const shown = flags.filter((f) => {
-    const q = search.trim().toLowerCase();
-    if (q && !f.key.includes(q) && !f.name.toLowerCase().includes(q) && !f.description.toLowerCase().includes(q)) return false;
-    return !tag || (f.tags ?? []).includes(tag);
-  });
+  const shown = sortFlags(
+    flags.filter((f) => {
+      const q = search.trim().toLowerCase();
+      if (q && !f.key.includes(q) && !f.name.toLowerCase().includes(q) && !f.description.toLowerCase().includes(q)) return false;
+      return !tag || (f.tags ?? []).includes(tag);
+    }),
+    sort,
+    env,
+  );
+  const changeSort = (by: FlagSortKey) => {
+    const next: FlagSort = { by, dir: sort.by === by && sort.dir === "asc" ? "desc" : sort.by === by ? "asc" : by === "updated" ? "desc" : "asc" };
+    setSort(next);
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* storage unavailable: keep the order for this page view only */
+    }
+  };
 
   return (
     <div className="stack">
@@ -61,11 +75,11 @@ export function FlagsPage() {
           <table>
             <thead>
               <tr>
-                <th>Flag</th>
+                <SortHeader label="Flag" by="name" sort={sort} onSort={changeSort} />
                 <th>Serving in {env}</th>
                 <th>Environments</th>
-                <th>Updated</th>
-                <th style={{ width: 70 }}>{archived ? "" : "On"}</th>
+                <SortHeader label="Updated" by="updated" sort={sort} onSort={changeSort} />
+                {archived ? <th style={{ width: 70 }} /> : <SortHeader label="On" by="status" sort={sort} onSort={changeSort} style={{ width: 70 }} />}
               </tr>
             </thead>
             <tbody>
@@ -116,6 +130,34 @@ export function FlagsPage() {
         />
       )}
     </div>
+  );
+}
+
+const SORT_STORAGE_KEY = "ffs.flagSort";
+const SORT_KEYS: FlagSortKey[] = ["name", "key", "updated", "status"];
+
+function loadSort(): FlagSort {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) ?? "null") as Partial<FlagSort> | null;
+    if (v && SORT_KEYS.includes(v.by as FlagSortKey) && (v.dir === "asc" || v.dir === "desc")) return v as FlagSort;
+  } catch {
+    /* ignore corrupt or unavailable storage */
+  }
+  return { by: "name", dir: "asc" };
+}
+
+/** A column header that sorts the table; announces its state via aria-sort. */
+function SortHeader({ label, by, sort, onSort, style }: { label: string; by: FlagSortKey; sort: FlagSort; onSort: (by: FlagSortKey) => void; style?: CSSProperties }) {
+  const active = sort.by === by;
+  return (
+    <th aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} style={style}>
+      <button type="button" className="link sort" onClick={() => onSort(by)}>
+        {label}
+        <span aria-hidden="true" className={active ? "" : "muted"}>
+          {active ? (sort.dir === "asc" ? " ▲" : " ▼") : " ↕"}
+        </span>
+      </button>
+    </th>
   );
 }
 

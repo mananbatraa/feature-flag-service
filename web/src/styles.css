@@ -53,6 +53,7 @@ button.primary:hover { background: #4338ca; }
 button.danger { color: var(--danger); border-color: #f3c4c4; }
 button.danger:hover { background: var(--danger-soft); }
 button.link { border: none; background: none; color: var(--accent); padding: 2px 4px; }
+button.link.sort { color: inherit; font: inherit; font-weight: 600; padding: 0; cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 input, select, textarea {

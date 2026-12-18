@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EnvConfig, Variation } from "../src/api/types";
 import { diffLines } from "../src/components/AuditList";
-import { describeServe, FormError, fromForm, percentToWeight, segmentRulesFromForm, serveToForm, toForm, weightToPercent } from "../src/lib/targeting";
+import { describeServe, duplicateRule, FormError, fromForm, percentToWeight, segmentRulesFromForm, serveToForm, sortFlags, toForm, weightToPercent } from "../src/lib/targeting";
 
 const vars: Variation[] = [{ value: true, name: "On" }, { value: false, name: "Off" }];
 
@@ -114,5 +114,52 @@ describe("diffLines", () => {
     const { left, right } = diffLines(["{", '  "a": 1,', '  "b": 2', "}"], ["{", '  "a": 1,', '  "b": 3', "}"]);
     expect(left.filter((l) => l.del).map((l) => l.text)).toEqual(['  "b": 2']);
     expect(right.filter((l) => l.add).map((l) => l.text)).toEqual(['  "b": 3']);
+  });
+});
+
+describe("sortFlags", () => {
+  const f = (key: string, name: string, updatedAt: string, enabled: boolean) => ({
+    key,
+    name,
+    updatedAt: "2026-01-01T00:00:00Z",
+    environments: { production: { enabled, updatedAt } },
+  });
+  const flags = [
+    f("b-flag", "beta 10", "2026-03-01T00:00:00Z", true),
+    f("a-flag", "Alpha", "2026-02-01T00:00:00Z", false),
+    f("c-flag", "beta 9", "2026-04-01T00:00:00Z", false),
+  ];
+  const keys = (xs: { key: string }[]) => xs.map((x) => x.key);
+
+  it("sorts by name case-insensitively with numeric collation", () => {
+    expect(keys(sortFlags(flags, { by: "name", dir: "asc" }, "production"))).toEqual(["a-flag", "c-flag", "b-flag"]);
+    expect(keys(sortFlags(flags, { by: "name", dir: "desc" }, "production"))).toEqual(["b-flag", "c-flag", "a-flag"]);
+  });
+
+  it("sorts by key and by last update in the chosen environment", () => {
+    expect(keys(sortFlags(flags, { by: "key", dir: "asc" }, "production"))).toEqual(["a-flag", "b-flag", "c-flag"]);
+    expect(keys(sortFlags(flags, { by: "updated", dir: "desc" }, "production"))).toEqual(["c-flag", "b-flag", "a-flag"]);
+  });
+
+  it("sorts by on/off status with the key as a stable tie-break and does not mutate its input", () => {
+    const before = keys(flags);
+    expect(keys(sortFlags(flags, { by: "status", dir: "desc" }, "production"))).toEqual(["b-flag", "c-flag", "a-flag"]);
+    expect(keys(sortFlags(flags, { by: "status", dir: "asc" }, "staging"))).toEqual(["a-flag", "b-flag", "c-flag"]);
+    expect(keys(flags)).toEqual(before);
+  });
+});
+
+describe("duplicateRule", () => {
+  it("copies conditions and serve with a fresh id, without sharing arrays", () => {
+    const form = toForm(config, vars);
+    const r = form.rules[0]!;
+    const copy = duplicateRule(r);
+    expect(copy.id).not.toBe(r.id);
+    expect(copy.description).toBe("staff (copy)");
+    expect(copy.clauses).toEqual(r.clauses);
+    expect(copy.clauses[0]).not.toBe(r.clauses[0]);
+    copy.serve.percents[0] = "99";
+    expect(r.serve.percents[0]).not.toBe("99");
+    expect(fromForm({ ...form, rules: [r, copy] }, 1, "").rules?.length).toBe(2);
   });
 });

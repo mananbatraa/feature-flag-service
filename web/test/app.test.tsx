@@ -275,4 +275,40 @@ describe("dashboard", () => {
     await screen.findByText("New checkout");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Polling"));
   });
+
+  it("sorts the flag list by column and remembers the choice", async () => {
+    srv.flags["api-limits"] = { ...srv.flags["new-checkout"]!, key: "api-limits", name: "API limits", tags: [], environments: { development: cfg({ enabled: true }), production: cfg() } };
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByText("New checkout");
+    const names = () => screen.getAllByRole("row").slice(1).map((r) => within(r).getByRole("link").textContent);
+    expect(names()).toEqual(["API limits", "New checkout"]);
+    expect(screen.getByRole("columnheader", { name: /Flag/ })).toHaveAttribute("aria-sort", "ascending");
+    await user.click(screen.getByRole("button", { name: /^Flag/ }));
+    expect(names()).toEqual(["New checkout", "API limits"]);
+    expect(screen.getByRole("columnheader", { name: /Flag/ })).toHaveAttribute("aria-sort", "descending");
+    await user.click(screen.getByRole("button", { name: /^On/ }));
+    expect(names()).toEqual(["New checkout", "API limits"]); // off first when ascending
+    expect(JSON.parse(localStorage.getItem("ffs.flagSort")!)).toEqual({ by: "status", dir: "asc" });
+  });
+
+  it("duplicates a rule below the original and saves with Ctrl+S", async () => {
+    srv.flags["new-checkout"]!.environments.development = cfg({
+      rules: [{ id: "r1", description: "staff", clauses: [{ attribute: "email", op: "endsWith", values: ["@example.com"] }], serve: { variation: 0 } }],
+    });
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp("/flags/new-checkout");
+    await user.click(await screen.findByRole("button", { name: "Duplicate rule 1" }));
+    expect(screen.getAllByTestId("rule")).toHaveLength(2);
+    expect(screen.getByLabelText("Rule 2 description")).toHaveValue("staff (copy)");
+    await user.click(screen.getByLabelText("Change comment"));
+    await user.keyboard("{Control>}s{/Control}");
+    expect(await screen.findByText(/Saved\./)).toBeInTheDocument();
+    const put = srv.calls.find((c) => c.method === "PUT")!;
+    const rules = (put.body as { rules: { id: string; description: string }[] }).rules;
+    expect(rules.map((r) => r.description)).toEqual(["staff", "staff (copy)"]);
+    expect(rules[0]!.id).not.toBe(rules[1]!.id);
+  });
 });
