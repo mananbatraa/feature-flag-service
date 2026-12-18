@@ -213,13 +213,14 @@ func BooleanVariations() []eval.Variation {
 func defaultConfig(f store.FlagMeta, version int64, now time.Time) store.EnvConfig {
 	on, off := 0, len(f.Variations)-1
 	return store.EnvConfig{
-		OffVariation: off,
-		Fallthrough:  eval.Serve{Variation: &on},
-		Targets:      []eval.Target{},
-		Rules:        []eval.Rule{},
-		Salt:         randomHex(8),
-		Version:      version,
-		UpdatedAt:    now,
+		OffVariation:  off,
+		Fallthrough:   eval.Serve{Variation: &on},
+		Targets:       []eval.Target{},
+		Rules:         []eval.Rule{},
+		Prerequisites: []eval.Prerequisite{},
+		Salt:          randomHex(8),
+		Version:       version,
+		UpdatedAt:     now,
 	}
 }
 

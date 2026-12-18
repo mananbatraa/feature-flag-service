@@ -105,12 +105,18 @@ func (s *Server) Handler() http.Handler {
 	if s.metrics != nil {
 		mux.Handle("GET /metrics", s.metrics.Handler())
 	}
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
-	})
+	var static http.Handler
 	if s.cfg.StaticDir != "" {
-		mux.Handle("GET /", spa(s.cfg.StaticDir))
+		static = spa(s.cfg.StaticDir)
 	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		isAPI := strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/sdk/")
+		if static == nil || isAPI || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
+			return
+		}
+		static.ServeHTTP(w, r)
+	})
 	return s.recover(s.observe(s.cors(mux)))
 }
 
