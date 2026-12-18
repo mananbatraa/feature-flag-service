@@ -126,3 +126,31 @@ test("creating an environment adds it to the switcher", async ({ page }) => {
   await dialog.getByRole("button", { name: "Create environment" }).click();
   await expect(page.getByLabel("Environment").locator("option:checked")).toHaveText(name);
 });
+
+test("rules can be duplicated and saved from the keyboard; the list sorts by column", async ({ page, request }) => {
+  const flagKey = `e2e-dup-${Date.now()}`;
+  const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+  await request.post("/api/v1/flags", { headers: auth, data: { key: flagKey, name: "Aaa duplicate rule", kind: "boolean" } });
+
+  await signIn(page);
+  // Sorting by name puts the "Aaa…" flag first; reversing moves it off the top.
+  const firstFlag = page.getByRole("row").nth(1).getByRole("link");
+  await expect(firstFlag).toHaveText("Aaa duplicate rule");
+  await page.getByRole("button", { name: /^Flag/ }).click();
+  await expect(page.getByRole("columnheader", { name: /Flag/ })).toHaveAttribute("aria-sort", "descending");
+  await expect(firstFlag).not.toHaveText("Aaa duplicate rule");
+
+  await page.goto(`/flags/${flagKey}`);
+  await page.getByRole("button", { name: "+ Add rule" }).click();
+  await page.getByLabel("Rule 1 description").fill("pro");
+  await page.getByLabel("Attribute 1").fill("plan");
+  await page.getByLabel("Values 1").fill("pro");
+  await page.getByRole("button", { name: "Duplicate rule 1" }).click();
+  await expect(page.getByLabel("Rule 2 description")).toHaveValue("pro (copy)");
+  await page.getByLabel("Change comment").press("ControlOrMeta+s");
+  await expect(page.getByText(/^Saved\./)).toBeVisible();
+
+  const res = await request.get(`/api/v1/flags/${flagKey}`, { headers: auth });
+  const flag = (await res.json()) as { environments: Record<string, { rules: { description: string }[] }> };
+  expect(flag.environments.development!.rules.map((r) => r.description)).toEqual(["pro", "pro (copy)"]);
+});
