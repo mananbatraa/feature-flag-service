@@ -1,0 +1,232 @@
+# Feature Flag Service
+
+A self-hosted feature flag platform: a Go + Postgres backend, Go and TypeScript SDKs that evaluate flags **locally** and receive changes **live over Server-Sent Events**, percentage rollouts by deterministic hashing, targeting rules with segments, an audit log of every change, and per-environment API keys.
+
+[![CI](https://github.com/mananbatraa/feature-flag-service/actions/workflows/ci.yml/badge.svg)](https://github.com/mananbatraa/feature-flag-service/actions/workflows/ci.yml)
+
+- **Flags** of four kinds (boolean, string, number, JSON) with any number of variations, configured separately per environment (development, staging, production, ...).
+- **Targeting**: individual context keys, ordered rules of AND-ed clauses with 14 operators (`in`, `startsWith`, `endsWith`, `contains`, `matches`, numeric comparisons, `before`/`after`, semantic-version comparisons, `segmentMatch`), prerequisites on other flags, and a default ("fallthrough") rule.
+- **Percentage rollouts** at 0.001% granularity that are deterministic and sticky: the same context always lands in the same bucket, and raising a rollout from 10% to 25% keeps the original 10%.
+- **Segments**: reusable groups (included keys, excluded keys, attribute rules, optional percentage).
+- **Live SDKs**: the server streams a full ruleset and then per-flag patches; SDKs evaluate in-process (about 170 ns per call in Go) and keep working from the last ruleset if the server is unreachable.
+- **Audit log**: who changed what, when, with an optional comment and the full before/after state.
+- **Safety**: optimistic concurrency (a stale edit gets `409`, never a silent overwrite), strict validation with field-level errors, prerequisite cycle detection, and refusal to delete segments or flags that are still referenced.
+- **Ops**: Prometheus metrics, health/readiness probes, JSON logs, graceful shutdown, a distroless image, and a two-replica docker-compose setup.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    DASH[Dashboard / admin API users]
+    GOAPP[Go service + Go SDK]
+    WEBAPP[Browser or Node app + TS SDK]
+  end
+
+  subgraph Server["ffserver (any number of replicas)"]
+    API[HTTP API<br/>admin + SDK + /metrics]
+    SVC[Service layer<br/>validation, versions, audit]
+    HUB[Stream hub<br/>per-env ruleset cache<br/>SSE fan-out]
+  end
+
+  PG[(Postgres<br/>flags, configs, segments,<br/>api_keys, audit_log)]
+
+  DASH -- "Bearer admin token" --> API
+  GOAPP -- "GET /sdk/v1/stream (SSE)" --> API
+  WEBAPP -- "GET /sdk/v1/stream (SSE)" --> API
+  API --> SVC --> PG
+  PG -- "LISTEN/NOTIFY<br/>(sent inside the write tx)" --> HUB
+  HUB --> API
+```
+
+A write goes through the service layer in one transaction: it bumps the environment's version, validates the new state, writes it, appends an audit entry, and calls `pg_notify`. Postgres delivers the notification only if the transaction commits, to **every** replica that listens, so an SDK connected to replica B sees a change made on replica A. Each replica's hub applies the change to its cached ruleset and pushes a `patch` event to that environment's streams.
+
+```mermaid
+sequenceDiagram
+  participant Admin
+  participant A as Replica A
+  participant PG as Postgres
+  participant B as Replica B
+  participant SDK as SDK (connected to B)
+  SDK->>B: GET /sdk/v1/stream
+  B-->>SDK: event: put (full ruleset, version 41)
+  Admin->>A: POST /flags/checkout/environments/prod/toggle
+  A->>PG: BEGIN; bump env version → 42; update config; insert audit; pg_notify; COMMIT
+  PG-->>A: NOTIFY {env: prod, flag: checkout, version: 42}
+  PG-->>B: NOTIFY {env: prod, flag: checkout, version: 42}
+  B->>PG: load flag "checkout"
+  B-->>SDK: event: patch {kind: flag, key: checkout, version: 42, data: {...}}
+  Note over SDK: applied only if 42 > the flag's current version
+```
+
+### Repository layout
+
+| Path | What |
+| --- | --- |
+| `eval/` | Data model and the evaluation engine (pure Go, no I/O), validation, hashing. Shared by the server and the Go SDK. |
+| `internal/store/` | `Store` interface with Postgres (pgx, embedded migrations, LISTEN/NOTIFY) and in-memory implementations; `storetest/` is the contract suite both pass. |
+| `internal/service/` | Domain operations: versions, validation, references, audit, change notifications. |
+| `internal/stream/` | Per-environment ruleset cache and SSE fan-out. |
+| `internal/api/` | HTTP handlers, auth, CORS, metrics middleware, static dashboard hosting. |
+| `sdk/go/ffclient/` | Go SDK. |
+| `sdk/ts/` | TypeScript SDK (`@ffs/sdk`), works in Node 18+ and browsers. |
+| `testdata/` | Evaluation test vectors shared by the Go engine and the TypeScript SDK. |
+| `cmd/ffserver`, `cmd/ffbench` | The server, and the update-propagation benchmark. |
+
+## Running it
+
+### Docker Compose (Postgres + two replicas)
+
+```bash
+docker compose up --build
+# replica 1: http://localhost:8080   replica 2: http://localhost:8081
+# admin token: dev-admin-token-change-me (override with FFS_ADMIN_TOKENS)
+```
+
+`FFS_SEED_DEMO=true` (set in the compose file) creates three example flags and a "Beta testers" segment, and logs an SDK key for the development environment.
+
+### Locally
+
+```bash
+go run ./cmd/ffserver   # needs FFS_ADMIN_TOKENS; without DATABASE_URL it uses the in-memory store
+FFS_ADMIN_TOKENS=me:dev-admin-token-change-me FFS_SEED_DEMO=true go run ./cmd/ffserver
+```
+
+### Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FFS_ADMIN_TOKENS` | (required) | `name:token,name2:token2`. The name is recorded as the actor in the audit log. Tokens must be at least 16 characters. |
+| `DATABASE_URL` | (in-memory) | Postgres URL. Migrations run on start under an advisory lock. |
+| `FFS_ADDR` | `:8080` | Listen address. |
+| `FFS_BOOTSTRAP_ENVS` | `development,staging,production` | Environments created on first start. |
+| `FFS_SEED_DEMO` | `false` | Create demo flags on an empty database. |
+| `FFS_STATIC_DIR` | | Serve a built dashboard from this directory. |
+| `FFS_CORS_ORIGINS` | | Origins allowed to call the admin API from a browser (SDK endpoints allow any origin). |
+| `FFS_SSE_HEARTBEAT` | `15s` | Keep-alive comment interval on SDK streams. |
+| `FFS_SSE_BUFFER` | `256` | Per-stream queue; a client that falls this far behind is disconnected and gets a fresh ruleset when it reconnects. |
+| `FFS_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
+| `FFS_SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown limit. |
+
+## Using the SDKs
+
+Create an SDK key for an environment (`POST /api/v1/environments/{env}/keys`); the secret is shown once and stored only as a SHA-256 hash.
+
+**Go**
+
+```go
+client := ffclient.New(ffclient.Config{BaseURL: "http://localhost:8080", SDKKey: os.Getenv("FF_SDK_KEY")})
+defer client.Close()
+_ = client.WaitForInitialization(ctx) // until then every call returns the default
+
+user := ffclient.User("user-42", "plan", "pro", "country", "IN")
+if client.Bool("new-checkout", user, false) { ... }
+limit := client.Float64("rate-limit", user, 100)
+detail := client.Detail("new-checkout", user) // value, variation index, reason (RULE_MATCH, ruleId, inRollout, ...)
+client.OnChange(func(ev ffclient.ChangeEvent) { log.Println("flag changed:", ev.Key) })
+```
+
+**TypeScript**
+
+```ts
+import { createClient } from "@ffs/sdk";
+
+const flags = createClient({
+  baseUrl: "https://flags.example.com",
+  sdkKey: process.env.FF_SDK_KEY!,
+  cache: { get: () => localStorage.getItem("ff"), set: (v) => localStorage.setItem("ff", v) }, // optional: instant start
+});
+await flags.waitForInitialization(2000).catch(() => {}); // serve defaults on timeout
+
+const user = { key: "user-42", attributes: { plan: "pro", appVersion: "2.4.1" } };
+if (flags.boolVariation("new-checkout", user, false)) { ... }
+flags.onChange((ev) => rerender());
+```
+
+The TypeScript SDK reads the stream with `fetch` rather than `EventSource`, so it can send the key in an `Authorization` header and runs unchanged in Node and browsers. SDK keys give read access to an environment's full ruleset, so in a browser use a key for an environment whose rules you are comfortable exposing, or evaluate on your server with `POST /sdk/v1/evaluate`.
+
+## API overview
+
+Admin endpoints take `Authorization: Bearer <admin token>`; SDK endpoints take the SDK key.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET/POST /api/v1/environments` | List / create environments |
+| `GET/POST /api/v1/flags`, `GET/PATCH/DELETE /api/v1/flags/{key}` | Flags (`?archived=true` lists archived ones; delete requires archiving first) |
+| `POST /api/v1/flags/{key}/archive`, `/restore` | Archive or restore |
+| `PUT /api/v1/flags/{key}/environments/{env}` | Replace targeting; body includes the `version` you read (`409 stale` otherwise) |
+| `POST /api/v1/flags/{key}/environments/{env}/toggle` | Turn on/off without touching targeting |
+| `GET/POST /api/v1/environments/{env}/segments`, `GET/PUT/DELETE .../{key}` | Segments |
+| `GET/POST /api/v1/environments/{env}/keys`, `DELETE .../{id}` | SDK keys (revoking closes open streams) |
+| `POST /api/v1/environments/{env}/evaluate` | Debug: evaluate flags for a context with reasons |
+| `GET /api/v1/audit?resourceType=&resourceKey=&env=&actor=&before=&limit=` | Audit log, newest first, cursor paging |
+| `GET /sdk/v1/ruleset` | Full ruleset (`ETag`/`If-None-Match` supported) |
+| `GET /sdk/v1/stream` | SSE: `put`, then `patch` / `delete`, heartbeats every 15s |
+| `POST /sdk/v1/evaluate` | Server-side evaluation for thin clients |
+| `GET /healthz`, `/readyz`, `/metrics` | Probes and Prometheus metrics |
+
+Validation errors come back as `422` with field paths, for example `{"field": "rules[0].serve.rollout", "message": "weights must sum to 100000 (100%), got 90000"}`.
+
+## Design decisions
+
+**Evaluation runs in the SDK, not on the server.** A flag check sits on hot paths (every request, every render), so it must not cost a network round trip or fail when the flag service is down. SDKs hold the whole environment ruleset (usually a few KB) and evaluate locally; the server only distributes changes.
+
+**One hashing algorithm, two implementations, one set of test vectors.** Rollouts must put a user in the same bucket whether the Go backend or the TypeScript frontend evaluates the flag. The bucket is `murmur3_32("<flag key>.<salt>.<context value>") mod 100000`: MurmurHash3 is fast, well distributed and easy to port exactly (the TS version uses `Math.imul`). `testdata/eval-vectors.json` (34 hand-written cases covering every operator, reason and edge case) and `testdata/bucket-vectors.json` (generated buckets, including Unicode keys) are run by both test suites, and CI additionally compares 200 SDK evaluations against the server's own evaluate endpoint.
+
+**Sticky, independent rollouts.** Each flag gets a random salt per environment, so two 50% rollouts are independent (about 25% of users get both, which a test checks) instead of always hitting the same half. Rollout slices grow from the start of the hash space, so increasing a percentage only adds users.
+
+**A single version counter per environment.** Every write bumps the environment's version, and the changed item takes that number as its version. That gives a total order for SDK updates: a patch is applied only if it is newer than the item the SDK holds, so duplicated, re-ordered or replayed events (reconnects, several replicas) can never roll a flag back. The same version doubles as the optimistic-concurrency token for edits, and as the ruleset `ETag`.
+
+**Postgres LISTEN/NOTIFY instead of a message broker.** Notifications are sent inside the writing transaction, so they are delivered exactly when (and only if) the change commits, with no dual-write problem and no extra infrastructure. If a replica's listener reconnects it may have missed notifications, so it reloads every ruleset and sends a fresh `put` to its streams. If the hub's queue overflows it does the same rather than dropping a change.
+
+**SSE rather than WebSockets.** Updates flow one way; SSE is plain HTTP (works through proxies and load balancers, `X-Accel-Buffering: no` for nginx), and reconnecting clients simply receive a fresh `put`. The server disconnects a stream that falls 256 events behind instead of buffering without limit.
+
+**Copy-on-write rulesets.** Both the server hub and the SDKs replace the ruleset pointer on every change instead of mutating it, so evaluations never take a lock and never see a half-applied update.
+
+**Evaluation never throws.** Unknown flags, malformed configs, prerequisite cycles, type mismatches and an uninitialized client all produce the caller's default plus an `ERROR` reason, which `Detail` / `variationDetail` expose for debugging.
+
+**Strict input.** The admin API rejects unknown JSON fields (`"clauses"` misspelled must not silently disable a rule), validates every operator's values (regexes compile, semvers parse, weights sum to 100%), checks that prerequisites and segments exist, and refuses edits that would create prerequisite cycles.
+
+## Benchmarks
+
+Measured on a 4-vCPU sandbox (server, Postgres and all clients on the same machine).
+
+**Update propagation** (`cmd/ffbench`: 1,000 Go SDK clients, each on its own SSE stream; 30 flag toggles; time from sending the admin request until a client's `OnChange` sees the new value):
+
+| Setup | p50 | p95 | p99 | all 1,000 clients updated (p50 / max) |
+| --- | --- | --- | --- | --- |
+| 1 replica, in-memory store | 6.5 ms | 10.4 ms | 17.8 ms | 9.7 / 19.1 ms |
+| 1 replica, Postgres | 9.0 ms | 13.3 ms | 19.2 ms | 12.5 / 21.1 ms |
+| 2 replicas, Postgres: write to A, clients on B | 8.2 ms | 11.9 ms | 16.1 ms | 11.6 / 17.9 ms |
+
+```bash
+go run ./cmd/ffbench -url http://localhost:8081 -admin-url http://localhost:8080 -token "$TOKEN" -clients 1000
+```
+
+**Evaluation cost** (`go test -bench`):
+
+| Benchmark | Time | Allocations |
+| --- | --- | --- |
+| `eval.Evaluate`, flag with 20 two-clause rules + 50/50 rollout | 421 ns | 1 |
+| `eval.Bucket` (hash one context) | 32 ns | 0 |
+| `ffclient.Client.Bool` (rule + rollout, parallel) | 174 ns | 3 |
+
+## Testing
+
+```bash
+go test -race ./...                                   # in-memory store
+FFS_TEST_DATABASE_URL=postgres://... go test -race -p 1 ./...   # also runs every store and service test on Postgres
+go test ./eval -run '^$' -fuzz FuzzEvaluate -fuzztime 30s
+cd sdk/ts && npm ci && npm test
+```
+
+- `eval`: shared vectors, distribution and stickiness of rollouts, salt independence, semver precedence, validation field paths, and a fuzz test (arbitrary flag, segment and context JSON must never panic or return an out-of-range variation).
+- `internal/store/storetest`: one contract suite (CRUD, conflicts, optimistic versions, cascades, audit paging, rollback, ordered change feed) run against both stores.
+- `internal/service`: domain rules against both stores (concurrency, references, cycles, audit, key revocation, change publication).
+- `internal/api`: HTTP end to end, including SSE `put`/`patch`/`delete`, key revocation closing streams, ETags, CORS and metrics.
+- `sdk/go`, `sdk/ts`: live updates, reconnects, idle-stream watchdog, stale-patch rejection, typed variations, bootstrap/cache, and a live-server parity test.
+- CI also builds the Docker image and runs `scripts/compose-smoke.sh`: a toggle made on replica 1 must reach an SSE client on replica 2.
+
+## Roadmap
+
+See [PROGRESS.md](PROGRESS.md). Next: the React dashboard (flag list, targeting editor, segments, keys, audit diff viewer) with vitest and Playwright end-to-end tests.
