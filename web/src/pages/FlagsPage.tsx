@@ -1,0 +1,241 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState, type FormEvent } from "react";
+import { Link, useNavigate } from "react-router";
+import { api } from "../api/client";
+import type { Flag, Kind, Variation } from "../api/types";
+import { EnvDot, ErrorBox, Empty, Modal, Switch, timeAgo } from "../components/ui";
+import { describeServe, splitList } from "../lib/targeting";
+import { useEnv } from "../state";
+
+export function FlagsPage() {
+  const { env, envs } = useEnv();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [search, setSearch] = useState("");
+  const [tag, setTag] = useState("");
+  const [archived, setArchived] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const { data: flags = [], isLoading, error } = useQuery({ queryKey: ["flags", archived], queryFn: () => api.flags(archived), refetchInterval: 10_000 });
+
+  const toggle = useMutation({
+    mutationFn: ({ key, enabled }: { key: string; enabled: boolean }) => api.toggle(key, env, enabled),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["flags"] }),
+  });
+
+  const tags = useMemo(() => [...new Set(flags.flatMap((f) => f.tags ?? []))].sort(), [flags]);
+  const shown = flags.filter((f) => {
+    const q = search.trim().toLowerCase();
+    if (q && !f.key.includes(q) && !f.name.toLowerCase().includes(q) && !f.description.toLowerCase().includes(q)) return false;
+    return !tag || (f.tags ?? []).includes(tag);
+  });
+
+  return (
+    <div className="stack">
+      <div className="row">
+        <h1 className="grow">Flags</h1>
+        <button className="primary" onClick={() => setCreating(true)}>
+          New flag
+        </button>
+      </div>
+      <div className="row">
+        <input aria-label="Search flags" placeholder="Search by key, name or description" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 280 }} />
+        <select aria-label="Filter by tag" value={tag} onChange={(e) => setTag(e.target.value)}>
+          <option value="">All tags</option>
+          {tags.map((t) => (
+            <option key={t}>{t}</option>
+          ))}
+        </select>
+        <label className="row small muted">
+          <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Show archived
+        </label>
+      </div>
+      <ErrorBox error={error ?? toggle.error} />
+      <div className="panel" style={{ padding: 0 }}>
+        {isLoading ? (
+          <Empty>Loading…</Empty>
+        ) : shown.length === 0 ? (
+          <Empty>{flags.length === 0 ? "No flags yet. Create your first one." : "No flags match."}</Empty>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Flag</th>
+                <th>Serving in {env}</th>
+                <th>Environments</th>
+                <th>Updated</th>
+                <th style={{ width: 70 }}>{archived ? "" : "On"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((f) => {
+                const c = f.environments[env];
+                return (
+                  <tr key={f.key} className="clickable" onClick={() => navigate(`/flags/${f.key}`)}>
+                    <td>
+                      <Link to={`/flags/${f.key}`} onClick={(e) => e.stopPropagation()}>
+                        <strong>{f.name}</strong>
+                      </Link>
+                      <div className="small muted">
+                        <code>{f.key}</code> · {f.kind} {(f.tags ?? []).map((t) => <span key={t} className="tag">{t}</span>)}
+                      </div>
+                    </td>
+                    <td className="small">{c ? (c.enabled ? describeServe(c.fallthrough, f.variations) + ((c.rules ?? []).length ? ` (+${(c.rules ?? []).length} rules)` : "") : <span className="muted">off</span>) : "—"}</td>
+                    <td>
+                      <div className="row" style={{ gap: 10 }}>
+                        {envs.map((e) => (
+                          <span key={e.key} className="row small" style={{ gap: 4 }} title={`${e.name}: ${f.environments[e.key]?.enabled ? "on" : "off"}`}>
+                            <EnvDot env={e} />
+                            <span className={f.environments[e.key]?.enabled ? "" : "muted"}>{f.environments[e.key]?.enabled ? "on" : "off"}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="small muted">{timeAgo(c?.updatedAt ?? f.updatedAt)}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {!archived && c && (
+                        <Switch label={`Toggle ${f.key} in ${env}`} checked={c.enabled} disabled={toggle.isPending} onChange={(enabled) => toggle.mutate({ key: f.key, enabled })} />
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+      {creating && (
+        <CreateFlagDialog
+          onClose={() => setCreating(false)}
+          onCreated={(f) => {
+            setCreating(false);
+            qc.invalidateQueries({ queryKey: ["flags"] });
+            navigate(`/flags/${f.key}`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 100);
+
+export function parseVariationValue(kind: Kind, text: string): Variation["value"] {
+  if (kind === "string") return text;
+  if (kind === "number") return Number(text);
+  return JSON.parse(text) as Variation["value"];
+}
+
+function CreateFlagDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (f: Flag) => void }) {
+  const [name, setName] = useState("");
+  const [key, setKey] = useState("");
+  const [keyTouched, setKeyTouched] = useState(false);
+  const [kind, setKind] = useState<Kind>("boolean");
+  const [description, setDescription] = useState("");
+  const [tags, setTags] = useState("");
+  const [values, setValues] = useState(["", ""]);
+  const [error, setError] = useState<unknown>(null);
+  const create = useMutation({ mutationFn: api.createFlag, onSuccess: onCreated, onError: setError });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    let variations: Variation[] | undefined;
+    if (kind !== "boolean") {
+      try {
+        variations = values.map((v) => ({ value: parseVariationValue(kind, v) }));
+      } catch {
+        setError(new Error("Each JSON variation must be valid JSON."));
+        return;
+      }
+    }
+    create.mutate({ key: key || slug(name), name, description, kind, variations, tags: splitList(tags) });
+  }
+
+  return (
+    <Modal title="New flag" onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <label className="field">
+          Name
+          <input
+            autoFocus
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (!keyTouched) setKey(slug(e.target.value));
+            }}
+          />
+        </label>
+        <label className="field">
+          Key (used in code)
+          <input
+            value={key}
+            onChange={(e) => {
+              setKeyTouched(true);
+              setKey(e.target.value);
+            }}
+            className="mono"
+          />
+        </label>
+        <label className="field">
+          Description
+          <input value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+        <div className="row">
+          <label className="field">
+            Kind
+            <select value={kind} onChange={(e) => setKind(e.target.value as Kind)}>
+              <option value="boolean">Boolean</option>
+              <option value="string">String</option>
+              <option value="number">Number</option>
+              <option value="json">JSON</option>
+            </select>
+          </label>
+          <label className="field grow">
+            Tags (comma separated)
+            <input value={tags} onChange={(e) => setTags(e.target.value)} />
+          </label>
+        </div>
+        {kind !== "boolean" && (
+          <div className="stack" style={{ gap: 6 }}>
+            <span className="small muted">Variations</span>
+            {values.map((v, i) => (
+              <div className="row" key={i}>
+                <input
+                  aria-label={`Variation ${i + 1}`}
+                  className="grow mono"
+                  value={v}
+                  placeholder={kind === "json" ? '{"limit": 10}' : kind === "number" ? "10" : "value"}
+                  onChange={(e) => setValues(values.map((x, j) => (j === i ? e.target.value : x)))}
+                />
+                {values.length > 2 && (
+                  <button type="button" className="link" onClick={() => setValues(values.filter((_, j) => j !== i))}>
+                    Remove
+                  </button>
+                )}
+              </div>
+            ))}
+            <div>
+              <button type="button" className="link" onClick={() => setValues([...values, ""])}>
+                + Add variation
+              </button>
+            </div>
+          </div>
+        )}
+        <ErrorBox error={error} />
+        <div className="dialog-actions">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={create.isPending || (!key && !name)}>
+            Create flag
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

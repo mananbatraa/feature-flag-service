@@ -1,0 +1,214 @@
+import { QueryClient } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/App";
+import type { EnvConfig, Flag } from "../src/api/types";
+
+const TOKEN = "good-token-0123456789";
+
+const cfg = (over: Partial<EnvConfig> = {}): EnvConfig => ({
+  enabled: false,
+  offVariation: 1,
+  fallthrough: { variation: 0 },
+  targets: [],
+  rules: [],
+  prerequisites: [],
+  salt: "s",
+  version: 1,
+  updatedAt: new Date().toISOString(),
+  ...over,
+});
+
+/** A tiny in-memory fake of the admin API. */
+function fakeServer() {
+  const flags: Record<string, Flag> = {
+    "new-checkout": {
+      key: "new-checkout",
+      name: "New checkout",
+      description: "",
+      kind: "boolean",
+      variations: [{ value: true, name: "On" }, { value: false, name: "Off" }],
+      tags: ["web"],
+      archived: false,
+      createdAt: "",
+      updatedAt: "",
+      environments: { development: cfg(), production: cfg() },
+    },
+  };
+  const calls: { method: string; path: string; body: unknown }[] = [];
+  let nextPut: { status: number; body: unknown } | null = null;
+  const json = (status: number, body: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://x");
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, path: url.pathname, body });
+    const auth = new Headers(init?.headers).get("authorization");
+    if (auth !== `Bearer ${TOKEN}`) return json(401, { error: { code: "unauthorized", message: "a valid admin token is required" } });
+    const p = url.pathname;
+    let m: RegExpMatchArray | null;
+    if (p === "/api/v1/me") return json(200, { actor: "alice" });
+    if (p === "/api/v1/environments")
+      return json(200, {
+        items: [
+          { key: "development", name: "Development", color: "#3b82f6", version: 1, createdAt: "" },
+          { key: "production", name: "Production", color: "#ef4444", version: 1, createdAt: "" },
+        ],
+      });
+    if (p === "/api/v1/flags" && method === "GET") return json(200, { items: Object.values(flags).filter((f) => f.archived === (url.searchParams.get("archived") === "true")) });
+    if (p === "/api/v1/flags" && method === "POST") {
+      const f: Flag = { key: body.key, name: body.name || body.key, description: "", kind: body.kind, variations: body.variations ?? [{ value: true }, { value: false }], tags: body.tags, archived: false, createdAt: "", updatedAt: "", environments: { development: cfg(), production: cfg() } };
+      flags[f.key] = f;
+      return json(201, f);
+    }
+    if ((m = p.match(/^\/api\/v1\/flags\/([^/]+)$/))) return flags[m[1]!] ? json(200, flags[m[1]!]) : json(404, { error: { code: "not_found", message: "not found" } });
+    if ((m = p.match(/^\/api\/v1\/flags\/([^/]+)\/environments\/([^/]+)\/toggle$/))) {
+      const c = flags[m[1]!]!.environments[m[2]!]!;
+      Object.assign(c, { enabled: body.enabled, version: c.version + 1 });
+      return json(200, c);
+    }
+    if ((m = p.match(/^\/api\/v1\/flags\/([^/]+)\/environments\/([^/]+)$/)) && method === "PUT") {
+      if (nextPut) {
+        const r = nextPut;
+        nextPut = null;
+        return json(r.status, r.body);
+      }
+      const c = flags[m[1]!]!.environments;
+      const { comment: _comment, ...rest } = body;
+      void _comment;
+      c[m[2]!] = { ...c[m[2]!]!, ...rest, version: body.version + 1 };
+      return json(200, c[m[2]!]);
+    }
+    if (p.match(/\/segments$/)) return json(200, { items: [{ key: "beta", name: "Beta", included: [], excluded: [], rules: [], salt: "", version: 1, env: "development", createdAt: "", updatedAt: "" }] });
+    if (p.match(/\/keys$/) && method === "POST") return json(201, { id: "key_1", env: "development", name: body.name, prefix: "ffsdk_abcdef", createdAt: new Date().toISOString(), secret: "ffsdk_abcdef_SECRET" });
+    if (p.match(/\/keys$/)) return json(200, { items: [] });
+    if (p === "/api/v1/audit") return json(200, { items: [], nextBefore: "" });
+    return json(404, { error: { code: "not_found", message: "no such endpoint " + p } });
+  });
+  return { flags, calls, fetchMock, failNextPut: (status: number, body: unknown) => (nextPut = { status, body }) };
+}
+
+let srv: ReturnType<typeof fakeServer>;
+
+function renderApp(path = "/") {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0, refetchInterval: false } } });
+  return render(<App client={client} initialPath={path} />);
+}
+
+beforeEach(() => {
+  srv = fakeServer();
+  vi.stubGlobal("fetch", srv.fetchMock);
+});
+
+describe("dashboard", () => {
+  it("rejects a bad token and accepts a good one", async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await user.type(screen.getByLabelText("Admin token"), "wrong");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("not accepted");
+    await user.clear(screen.getByLabelText("Admin token"));
+    await user.type(screen.getByLabelText("Admin token"), TOKEN);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("New checkout")).toBeInTheDocument();
+    expect(localStorage.getItem("ffs.adminToken")).toBe(TOKEN);
+    expect(await screen.findByText("alice")).toBeInTheDocument();
+  });
+
+  it("toggles a flag in the selected environment", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findByText("New checkout");
+    await user.selectOptions(await screen.findByLabelText("Environment"), "production");
+    await user.click(screen.getByRole("switch", { name: "Toggle new-checkout in production" }));
+    await waitFor(() => expect(srv.flags["new-checkout"]!.environments.production!.enabled).toBe(true));
+    expect(srv.flags["new-checkout"]!.environments.development!.enabled).toBe(false);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Toggle new-checkout in production" })).toHaveAttribute("aria-checked", "true"));
+  });
+
+  it("creates a string flag and opens it", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp();
+    await user.click(await screen.findByRole("button", { name: "New flag" }));
+    const dialog = screen.getByRole("dialog", { name: "New flag" });
+    await user.type(within(dialog).getByLabelText("Name"), "Banner Text!");
+    expect(within(dialog).getByLabelText("Key (used in code)")).toHaveValue("banner-text");
+    await user.selectOptions(within(dialog).getByLabelText("Kind"), "string");
+    await user.type(within(dialog).getByLabelText("Variation 1"), "hello");
+    await user.type(within(dialog).getByLabelText("Variation 2"), "sale");
+    await user.click(within(dialog).getByRole("button", { name: "Create flag" }));
+    expect(await screen.findByRole("heading", { name: /Banner Text!/ })).toBeInTheDocument();
+    const post = srv.calls.find((c) => c.method === "POST" && c.path === "/api/v1/flags");
+    expect(post?.body).toMatchObject({ key: "banner-text", kind: "string", variations: [{ value: "hello" }, { value: "sale" }] });
+  });
+
+  it("edits targeting: adds a rule and saves the exact PUT body", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp("/flags/new-checkout");
+    await user.click(await screen.findByRole("button", { name: "+ Add rule" }));
+    await user.type(screen.getByLabelText("Attribute 1"), "email");
+    await user.selectOptions(screen.getByLabelText("Operator 1"), "endsWith");
+    await user.type(screen.getByLabelText("Values 1"), "@example.com");
+    await user.selectOptions(screen.getByLabelText("Default rule: serve"), "rollout");
+    await user.clear(screen.getByLabelText("Default rule: percent for On"));
+    await user.type(screen.getByLabelText("Default rule: percent for On"), "10");
+    await user.clear(screen.getByLabelText("Default rule: percent for Off"));
+    await user.type(screen.getByLabelText("Default rule: percent for Off"), "90");
+    await user.type(screen.getByLabelText("Change comment"), "staff first");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(/Saved\./)).toBeInTheDocument();
+    const put = srv.calls.find((c) => c.method === "PUT")!;
+    expect(put.path).toBe("/api/v1/flags/new-checkout/environments/development");
+    expect(put.body).toMatchObject({
+      version: 1,
+      comment: "staff first",
+      rules: [{ clauses: [{ attribute: "email", op: "endsWith", values: ["@example.com"] }], serve: { variation: 0 } }],
+      fallthrough: { rollout: { variations: [{ variation: 0, weight: 10000 }, { variation: 1, weight: 90000 }] } },
+    });
+  });
+
+  it("blocks invalid percentages before sending, and shows server validation and conflicts", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp("/flags/new-checkout");
+    await user.selectOptions(await screen.findByLabelText("Default rule: serve"), "rollout");
+    await user.clear(screen.getByLabelText("Default rule: percent for On"));
+    await user.type(screen.getByLabelText("Default rule: percent for On"), "70");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("percentages add up to 120%");
+    expect(srv.calls.some((c) => c.method === "PUT")).toBe(false);
+
+    await user.clear(screen.getByLabelText("Default rule: percent for Off"));
+    await user.type(screen.getByLabelText("Default rule: percent for Off"), "30");
+    srv.failNextPut(422, { error: { code: "validation", message: "invalid", problems: [{ field: "rules[0].clauses[0].values[0]", message: "segment ghost does not exist" }] } });
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("segment ghost does not exist");
+
+    srv.failNextPut(409, { error: { code: "stale", message: "changed" } });
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Someone else changed this"));
+  });
+
+  it("shows a new SDK key once", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp("/keys");
+    await user.type(await screen.findByLabelText("Key name"), "checkout-service");
+    await user.click(screen.getByRole("button", { name: "Create key" }));
+    expect(await screen.findByTestId("new-secret")).toHaveTextContent("ffsdk_abcdef_SECRET");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByText("ffsdk_abcdef_SECRET")).not.toBeInTheDocument();
+  });
+
+  it("signs out when the token stops working", async () => {
+    localStorage.setItem("ffs.adminToken", "revoked-token");
+    renderApp();
+    expect(await screen.findByLabelText("Admin token")).toBeInTheDocument();
+    expect(localStorage.getItem("ffs.adminToken")).toBeNull();
+  });
+});
