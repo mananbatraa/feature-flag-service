@@ -178,6 +178,15 @@ func (r *Recorder) Flush(ctx context.Context) error {
 	return err
 }
 
+// flushDetached flushes even if ctx has ended: cancelling a commit in flight
+// leaves it unknown whether the counts were stored, and retrying them would
+// then count twice.
+func (r *Recorder) flushDetached(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return r.Flush(ctx)
+}
+
 // Prune deletes usage older than the retention period.
 func (r *Recorder) Prune(ctx context.Context) error {
 	before := r.cfg.Now().UTC().Add(-r.cfg.Retention).Truncate(time.Hour)
@@ -204,14 +213,12 @@ func (r *Recorder) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			if err := r.Flush(fctx); err != nil {
+			if err := r.flushDetached(ctx); err != nil {
 				r.log.Error("final usage flush failed; counts lost", "err", err)
 			}
 			return
 		case <-flush.C:
-			if err := r.Flush(ctx); err != nil && ctx.Err() == nil {
+			if err := r.flushDetached(ctx); err != nil {
 				r.log.Warn("usage flush failed; will retry", "err", err)
 			}
 		case <-prune.C:
