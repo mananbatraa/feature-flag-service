@@ -1,5 +1,14 @@
 import type { EvalResult, Ruleset } from "./types.js";
 
+/** The page this runs in, if any. Typed by hand so that Node projects without
+ * the DOM library can compile this file. */
+interface Page {
+  readonly visibilityState: string;
+  addEventListener(type: "visibilitychange", fn: () => void): void;
+  removeEventListener(type: "visibilitychange", fn: () => void): void;
+}
+const currentPage = () => (globalThis as { document?: Page }).document;
+
 /** Limits the server puts on one report. */
 const MAX_COUNTS = 2000;
 const MAX_COUNT = 1_000_000_000;
@@ -31,12 +40,13 @@ export class UsageReporter {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
   private flushing: Promise<void> | null = null;
+  private readonly page = currentPage();
 
   constructor(private readonly opts: UsageReporterOptions) {}
 
   start(): void {
     this.schedule();
-    globalThis.document?.addEventListener("visibilitychange", this.onVisibility);
+    this.page?.addEventListener("visibilitychange", this.onVisibility);
   }
 
   /** Counts one evaluation. Flags missing from the ruleset are ignored, so
@@ -65,7 +75,7 @@ export class UsageReporter {
   private halt() {
     clearTimeout(this.timer);
     this.timer = undefined;
-    globalThis.document?.removeEventListener("visibilitychange", this.onVisibility);
+    this.page?.removeEventListener("visibilitychange", this.onVisibility);
   }
 
   private add(c: UsageCount) {
@@ -114,6 +124,6 @@ export class UsageReporter {
   }
 
   private readonly onVisibility = () => {
-    if (globalThis.document?.visibilityState === "hidden") void this.flush(true);
+    if (this.page?.visibilityState === "hidden") void this.flush(true);
   };
 }

@@ -25,6 +25,7 @@ export default defineConfig({
       FFS_STATIC_DIR: "dist",
       FFS_SEED_DEMO: "true",
       FFS_SSE_HEARTBEAT: "2s",
+      FFS_USAGE_FLUSH_INTERVAL: "200ms",
     },
   },
 });
