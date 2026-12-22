@@ -397,4 +397,86 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 			}
 		}
 	})
+
+	t.Run("usage", func(t *testing.T) {
+		s := newStore(t)
+		h := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
+		row := func(env, flag string, v, hour int, count int64) store.UsageRow {
+			return store.UsageRow{Env: env, Flag: flag, Variation: v, Hour: h(hour), Count: count, LastAt: h(hour).Add(time.Minute)}
+		}
+		mustTx(t, s, func(tx store.Tx) error {
+			for _, e := range []string{"dev", "prod"} {
+				if err := tx.InsertEnvironment(ctx, store.Environment{Key: e, Name: e, CreatedAt: t0}); err != nil {
+					return err
+				}
+			}
+			for _, k := range []string{"a", "b"} {
+				if err := tx.InsertFlag(ctx, flagMeta(k)); err != nil {
+					return err
+				}
+			}
+			return tx.AddUsage(ctx, nil)
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			return tx.AddUsage(ctx, []store.UsageRow{
+				row("prod", "a", 0, 0, 5), row("prod", "a", 0, 0, 2), // same row twice in one batch
+				row("prod", "a", 1, 3, 1), row("prod", "a", store.UsageDefault, 3, 4),
+				row("dev", "a", 0, 3, 100), row("prod", "b", 0, 1, 9),
+				row("prod", "gone", 0, 0, 1), row("nope", "a", 0, 0, 1), // ignored
+			})
+		})
+		// A second write (another replica) adds; an older report does not move LastAt back.
+		mustTx(t, s, func(tx store.Tx) error {
+			r := row("prod", "a", 0, 0, 3)
+			r.LastAt = h(0)
+			return tx.AddUsage(ctx, []store.UsageRow{r})
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			tot, err := tx.UsageTotals(ctx, "prod", "", h(1))
+			if err != nil {
+				return err
+			}
+			want := []store.UsageTotal{
+				{Env: "prod", Flag: "a", Variation: -1, Count: 4, FirstHour: h(3), LastAt: h(3).Add(time.Minute)},
+				{Env: "prod", Flag: "a", Variation: 0, Count: 0, FirstHour: h(0), LastAt: h(0).Add(time.Minute)}, // before the window
+				{Env: "prod", Flag: "a", Variation: 1, Count: 1, FirstHour: h(3), LastAt: h(3).Add(time.Minute)},
+				{Env: "prod", Flag: "b", Variation: 0, Count: 9, FirstHour: h(1), LastAt: h(1).Add(time.Minute)},
+			}
+			if len(tot) != len(want) {
+				t.Fatalf("totals: %+v", tot)
+			}
+			for i, w := range want {
+				g := tot[i]
+				if g.Env != w.Env || g.Flag != w.Flag || g.Variation != w.Variation || g.Count != w.Count || !g.FirstHour.Equal(w.FirstHour) || !g.LastAt.Equal(w.LastAt) {
+					t.Errorf("total %d = %+v, want %+v", i, g, w)
+				}
+			}
+			if all, err := tx.UsageTotals(ctx, "", "a", h(0)); err != nil || len(all) != 4 || all[0].Env != "dev" {
+				t.Errorf("flag totals across environments: %+v %v", all, err)
+			}
+			hours, err := tx.UsageHours(ctx, "a", h(0))
+			if err != nil || len(hours) != 4 || hours[0].Count != 10 || !hours[0].Hour.Equal(h(0)) || hours[1].Env != "dev" {
+				t.Errorf("hours: %+v %v", hours, err)
+			}
+			return nil
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			// Everything is older than the cutoff, but the newest hour of each
+			// flag and environment stays: only prod/a's first hour goes.
+			n, err := tx.PruneUsage(ctx, h(100))
+			if err != nil || n != 1 {
+				t.Errorf("pruned %d, %v; want 1", n, err)
+			}
+			if hours, _ := tx.UsageHours(ctx, "a", h(0)); len(hours) != 3 {
+				t.Errorf("after prune: %+v", hours)
+			}
+			return tx.DeleteFlag(ctx, "a")
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			if tot, err := tx.UsageTotals(ctx, "", "", h(0)); err != nil || len(tot) != 1 || tot[0].Flag != "b" {
+				t.Errorf("usage of a deleted flag must go with it: %+v %v", tot, err)
+			}
+			return nil
+		})
+	})
 }

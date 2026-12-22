@@ -21,6 +21,7 @@ import (
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
+	"github.com/mananbatraa/feature-flag-service/internal/usage"
 )
 
 const adminToken = "test-admin-token-0123456789"
@@ -29,6 +30,7 @@ type env struct {
 	t   *testing.T
 	srv *httptest.Server
 	hub *stream.Hub
+	rec *usage.Recorder
 }
 
 func newEnv(t *testing.T, static string) *env {
@@ -55,14 +57,15 @@ func newEnvWith(t *testing.T, configure func(*api.Config)) *env {
 		CORSOrigins: []string{"http://localhost:5173"},
 	}
 	configure(&cfg)
-	h := api.New(cfg, svc, hub, st, log, m).Handler()
+	rec := usage.NewRecorder(st, log, usage.Config{}, m.UsageMetrics())
+	h := api.New(cfg, svc, hub, st, rec, log, m).Handler()
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		cancel()
 		<-done
 		srv.Close()
 	})
-	return &env{t: t, srv: srv, hub: hub}
+	return &env{t: t, srv: srv, hub: hub, rec: rec}
 }
 
 func (e *env) do(method, path, token string, body any) (*http.Response, []byte) {

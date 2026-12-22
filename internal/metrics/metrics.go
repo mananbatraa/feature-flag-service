@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
+	"github.com/mananbatraa/feature-flag-service/internal/usage"
 )
 
 // Metrics holds the collectors on a private registry.
@@ -25,6 +26,9 @@ type Metrics struct {
 	dropped       prometheus.Counter
 	Evaluations   *prometheus.CounterVec
 	ConfigChanges *prometheus.CounterVec
+	usageEvals    *prometheus.CounterVec
+	usageDropped  *prometheus.CounterVec
+	usageFlushes  *prometheus.CounterVec
 }
 
 // New registers all collectors.
@@ -60,8 +64,18 @@ func New() *Metrics {
 		ConfigChanges: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "ffs_changes_total", Help: "Committed changes applied to the in-memory rulesets, by kind.",
 		}, []string{"kind"}),
+		usageEvals: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "ffs_usage_evaluations_total", Help: "Flag evaluations reported by SDKs, by environment.",
+		}, []string{"env"}),
+		usageDropped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "ffs_usage_dropped_evaluations_total", Help: "Reported evaluations not recorded, by reason (unknown_flag, buffer_full).",
+		}, []string{"reason"}),
+		usageFlushes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "ffs_usage_flushes_total", Help: "Writes of buffered usage counts to the store, by result (ok, error).",
+		}, []string{"result"}),
 	}
 	r.MustRegister(m.requests, m.latency, m.streams, m.RateLimited, m.AdminWatchers, m.events, m.dropped, m.Evaluations, m.ConfigChanges,
+		m.usageEvals, m.usageDropped, m.usageFlushes,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -72,6 +86,21 @@ func (m *Metrics) HubMetrics() stream.Metrics {
 		Subscribers: func(env string, d int) { m.streams.WithLabelValues(env).Add(float64(d)) },
 		Published:   func(ev string) { m.events.WithLabelValues(ev).Inc() },
 		Dropped:     func() { m.dropped.Inc() },
+	}
+}
+
+// UsageMetrics adapts the collectors to the usage recorder's hooks.
+func (m *Metrics) UsageMetrics() usage.Metrics {
+	return usage.Metrics{
+		Recorded: func(env string, n int64) { m.usageEvals.WithLabelValues(env).Add(float64(n)) },
+		Dropped:  func(reason string, n int64) { m.usageDropped.WithLabelValues(reason).Add(float64(n)) },
+		Flushed: func(err error) {
+			result := "ok"
+			if err != nil {
+				result = "error"
+			}
+			m.usageFlushes.WithLabelValues(result).Inc()
+		},
 	}
 }
 
