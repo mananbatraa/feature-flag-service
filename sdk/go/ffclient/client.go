@@ -49,6 +49,12 @@ type Config struct {
 	// CacheWriteDelay (default 1s).
 	CacheFile       string
 	CacheWriteDelay time.Duration
+	// UsageInterval is how often the client reports which flags were
+	// evaluated and what they served (default one minute, jittered). Only
+	// counts are sent, never evaluation contexts. The dashboard uses them to
+	// find flags that can be removed. DisableUsage turns reporting off.
+	UsageInterval time.Duration
+	DisableUsage  bool
 }
 
 // RateLimitedError is reported when the server answers 429; the client
@@ -108,6 +114,8 @@ type Client struct {
 	// server has not been reached yet.
 	fromCache atomic.Bool
 	dirty     chan struct{}
+
+	usage *usageCounter // nil when usage is not reported
 }
 
 // New starts a client. It connects in the background; until the first
@@ -131,6 +139,9 @@ func New(cfg Config) *Client {
 	if cfg.CacheWriteDelay <= 0 {
 		cfg.CacheWriteDelay = time.Second
 	}
+	if cfg.UsageInterval <= 0 {
+		cfg.UsageInterval = time.Minute
+	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{cfg: cfg, log: cfg.Logger, ready: make(chan struct{}), cancel: cancel, done: make(chan struct{}), listeners: map[int]func(ChangeEvent){}}
@@ -143,6 +154,10 @@ func New(cfg Config) *Client {
 		}
 		c.dirty = make(chan struct{}, 1)
 		wg.Go(func() { c.persist(ctx) })
+	}
+	if !cfg.DisableUsage {
+		c.usage = newUsageCounter()
+		wg.Go(func() { c.reportUsage(ctx) })
 	}
 	wg.Go(func() { c.run(ctx) })
 	go func() { wg.Wait(); close(c.done) }()
@@ -208,7 +223,8 @@ func (c *Client) setErr(err error) {
 	c.errMu.Unlock()
 }
 
-// Close stops the background connection.
+// Close stops the background connection and sends a last usage report,
+// waiting at most two seconds for it.
 func (c *Client) Close() {
 	c.cancel()
 	<-c.done
@@ -246,16 +262,23 @@ func (c *Client) emit(ev ChangeEvent) {
 
 // Detail evaluates a flag and explains the result.
 func (c *Client) Detail(key string, ctx Context) eval.Result {
-	return eval.Evaluate(c.rs.Load(), key, ctx)
+	rs := c.rs.Load()
+	r := eval.Evaluate(rs, key, ctx)
+	c.count(rs, key, r, false)
+	return r
 }
 
 func typed[T any](c *Client, key string, ctx Context, def T) (T, eval.Result) {
-	r := c.Detail(key, ctx)
+	rs := c.rs.Load()
+	r := eval.Evaluate(rs, key, ctx)
 	if r.Variation == nil {
+		c.count(rs, key, r, true)
 		return def, r
 	}
 	var v T
-	if err := json.Unmarshal(r.Value, &v); err != nil {
+	err := json.Unmarshal(r.Value, &v)
+	c.count(rs, key, r, err != nil)
+	if err != nil {
 		r.Reason = eval.Reason{Kind: eval.ReasonError, ErrorKind: eval.ErrWrongType}
 		return def, r
 	}
@@ -283,14 +306,15 @@ func (c *Client) Float64(key string, ctx Context, def float64) float64 {
 // JSON evaluates a flag into out (any JSON-decodable value); it returns
 // false, leaving out untouched, if the flag cannot be evaluated or decoded.
 func (c *Client) JSON(key string, ctx Context, out any) bool {
-	r := c.Detail(key, ctx)
-	if r.Variation == nil {
-		return false
-	}
-	return json.Unmarshal(r.Value, out) == nil
+	rs := c.rs.Load()
+	r := eval.Evaluate(rs, key, ctx)
+	ok := r.Variation != nil && json.Unmarshal(r.Value, out) == nil
+	c.count(rs, key, r, !ok)
+	return ok
 }
 
-// AllFlags evaluates every flag for ctx (e.g. to bootstrap a browser).
+// AllFlags evaluates every flag for ctx (e.g. to bootstrap a browser). It is
+// not counted as usage: it does not show which flags the code needs.
 func (c *Client) AllFlags(ctx Context) map[string]json.RawMessage {
 	rs := c.rs.Load()
 	out := map[string]json.RawMessage{}

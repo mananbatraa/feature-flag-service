@@ -206,6 +206,15 @@ func TestOfflineClient(t *testing.T) {
 }
 
 func BenchmarkClientBool(b *testing.B) {
+	benchmarkBool(b, ffclient.NewFromRuleset)
+}
+
+// BenchmarkClientBoolCounted is the same evaluation with usage counting.
+func BenchmarkClientBoolCounted(b *testing.B) {
+	benchmarkBool(b, ffclient.NewCountingForTest)
+}
+
+func benchmarkBool(b *testing.B, newClient func(*eval.Ruleset) *ffclient.Client) {
 	on := 0
 	f := eval.Flag{
 		Key: "x", Kind: eval.KindBoolean, Enabled: true, Salt: "s",
@@ -213,7 +222,7 @@ func BenchmarkClientBool(b *testing.B) {
 		Rules:       []eval.Rule{{ID: "r", Clauses: []eval.Clause{{Attribute: "plan", Op: eval.OpIn, Values: []any{"enterprise"}}}, Serve: eval.Serve{Variation: &on}}},
 		Fallthrough: eval.Serve{Rollout: &eval.Rollout{Variations: []eval.WeightedVariation{{Variation: 0, Weight: 50000}, {Variation: 1, Weight: 50000}}}},
 	}
-	c := ffclient.NewFromRuleset(&eval.Ruleset{Flags: map[string]eval.Flag{"x": f}})
+	c := newClient(&eval.Ruleset{Flags: map[string]eval.Flag{"x": f}})
 	u := ffclient.User("user-123", "plan", "pro")
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {

@@ -154,3 +154,27 @@ test("rules can be duplicated and saved from the keyboard; the list sorts by col
   const flag = (await res.json()) as { environments: Record<string, { rules: { description: string }[] }> };
   expect(flag.environments.development!.rules.map((r) => r.description)).toEqual(["pro", "pro (copy)"]);
 });
+
+test("evaluations made by an SDK show up as usage", async ({ page, request }) => {
+  const flagKey = `e2e-usage-${Date.now()}`;
+  const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+  await request.post("/api/v1/flags", { headers: auth, data: { key: flagKey, name: "Usage flag" } });
+  const keyRes = await request.post("/api/v1/environments/development/keys", { headers: auth, data: { name: "e2e usage" } });
+  const { secret } = (await keyRes.json()) as { secret: string };
+  const sdk = createClient({ baseUrl: test.info().project.use.baseURL!, sdkKey: secret, logger: { warn: () => {}, error: () => {} } });
+  await sdk.waitForInitialization(5000);
+  for (let i = 0; i < 25; i++) sdk.boolVariation(flagKey, { key: `u${i}` }, true);
+  await sdk.close(); // sends the report
+  await expect
+    .poll(async () => ((await (await request.get(`/api/v1/flags/${flagKey}/usage`, { headers: auth })).json()) as { environments: Record<string, { total: number }> }).environments.development!.total, { timeout: 5000 })
+    .toBe(25);
+
+  await signIn(page);
+  await expect(page.getByRole("row").filter({ hasText: flagKey })).toContainText("25just now");
+  await page.goto(`/flags/${flagKey}`);
+  await page.getByRole("tab", { name: "Usage" }).click();
+  await expect(page.getByRole("heading", { name: "25 evaluations in development, last 7 days" })).toBeVisible();
+  await expect(page.getByTestId("usage-row")).toHaveText(["Off25100.0%"]);
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await expect(page.getByTestId("still-in-use")).toContainText("25 evaluations in development");
+});

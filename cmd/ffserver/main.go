@@ -17,6 +17,7 @@ import (
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
+	"github.com/mananbatraa/feature-flag-service/internal/usage"
 )
 
 func main() {
@@ -78,6 +79,14 @@ func run() error {
 	hubDone := make(chan struct{})
 	go func() { hub.Run(hubCtx, st); close(hubDone) }()
 
+	rec := usage.NewRecorder(st, log, usage.Config{FlushInterval: cfg.UsageFlushInterval, Retention: cfg.UsageRetention}, m.UsageMetrics())
+	recCtx, stopRec := context.WithCancel(context.Background())
+	recDone := make(chan struct{})
+	go func() { rec.Run(recCtx); close(recDone) }()
+	// Deferred so that it runs after the HTTP server has drained: the last
+	// flush then includes reports accepted during shutdown.
+	defer func() { stopRec(); <-recDone }()
+
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: api.New(api.Config{
@@ -87,7 +96,7 @@ func run() error {
 			CORSOrigins:  cfg.CORSOrigins,
 			SDKRateLimit: cfg.SDKRateLimit,
 			SDKRateBurst: cfg.SDKRateBurst,
-		}, svc, hub, st, log, m).Handler(),
+		}, svc, hub, st, rec, log, m).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

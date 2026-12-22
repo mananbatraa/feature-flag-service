@@ -116,3 +116,21 @@ dialog .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
 .live-live .live-dot { background: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18); }
 .live-connecting .live-dot { background: #f59e0b; }
+
+.pill.candidate { background: #fffbeb; color: #92400e; margin-left: 6px; }
+.usage-chart { margin: 0 0 16px; }
+.usage-legend { gap: 14px; margin-bottom: 8px; }
+.usage-swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.usage-key { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+.usage-plot { position: relative; height: 180px; margin: 8px 0 26px 48px; }
+.usage-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); }
+.usage-grid span { position: absolute; right: 100%; top: -8px; margin-right: 8px; font-size: 11px; color: var(--muted); }
+.usage-columns { position: absolute; inset: 0; display: flex; }
+.usage-column { position: relative; flex: 1; display: flex; align-items: flex-end; justify-content: center; }
+.usage-column:focus-visible { outline: 2px solid var(--accent); }
+.usage-bar { width: 70%; max-width: 24px; min-height: 2px; display: flex; flex-direction: column; gap: 2px; border-radius: 4px 4px 0 0; overflow: hidden; }
+.usage-bar span { flex-basis: 0; min-height: 1px; }
+.usage-column:hover .usage-bar, .usage-column:focus .usage-bar { filter: brightness(1.12); }
+.usage-tick { position: absolute; top: 100%; margin-top: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.usage-tip { position: absolute; z-index: 1; bottom: 40%; left: 60%; background: white; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 12px; white-space: nowrap; box-shadow: 0 4px 14px rgba(20,20,40,.14); pointer-events: none; }
+.usage-tip.left { left: auto; right: 60%; }
