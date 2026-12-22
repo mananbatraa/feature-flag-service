@@ -3,7 +3,7 @@
  * starts one): proves the SDK and the Go server agree on the wire format and
  * that changes made through the admin API reach the SDK over SSE.
  */
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { createClient, type FlagClient } from "../src/index.js";
 
 const url = process.env.FFS_URL;
@@ -59,5 +59,10 @@ describe.skipIf(!url || !token)("against a live server", () => {
       const server = await admin<{ results: Record<string, unknown> }>("POST", "/api/v1/environments/development/evaluate", { context: u, flags: [key] });
       expect(client.variationDetail(key, u)).toEqual(server.results[key]);
     }
+
+    // What the SDK served shows up as usage on the server.
+    await client.close();
+    const usage = async () => (await admin<{ environments: Record<string, { total: number }> }>("GET", `/api/v1/flags/${key}/usage`)).environments.development!.total;
+    await vi.waitFor(async () => expect(await usage()).toBeGreaterThanOrEqual(users.length), { timeout: 5000 });
   });
 });

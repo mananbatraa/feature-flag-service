@@ -74,6 +74,7 @@ jobs:
         env:
           FFS_ADMIN_TOKENS: ci:ci-admin-token-0123456789
           FFS_ADDR: ":18080"
+          FFS_USAGE_FLUSH_INTERVAL: 200ms
         run: |
           (cd ../.. && go build -o bin/ffserver ./cmd/ffserver)
           ../../bin/ffserver > server.log 2>&1 &
