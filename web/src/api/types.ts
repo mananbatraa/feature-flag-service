@@ -154,4 +154,38 @@ export interface EvalResult {
   reason: Reason;
 }
 
+/** variation null: the caller got the default value written in its code. */
+export interface VariationCount {
+  variation: number | null;
+  count: number;
+}
+
+export type UsageStatus = "active" | "launched" | "inactive" | "new" | "unknown";
+
+export interface FlagUsageSummary {
+  flag: string;
+  status: UsageStatus;
+  total: number;
+  lastEvaluatedAt: string | null;
+  variations: VariationCount[];
+}
+
+export interface EnvUsage {
+  environment: string;
+  days: number;
+  reportingSince: string | null;
+  items: FlagUsageSummary[];
+}
+
+export interface UsageBucket {
+  start: string;
+  counts: VariationCount[];
+}
+
+export interface FlagUsage {
+  days: number;
+  interval: "hour" | "day";
+  environments: Record<string, FlagUsageSummary & { series: UsageBucket[] }>;
+}
+
 export const TOTAL_WEIGHT = 100000;

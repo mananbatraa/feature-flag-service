@@ -182,7 +182,7 @@ func (p *Postgres) Close() { p.pool.Close() }
 
 // Truncate deletes all data. Tests only.
 func (p *Postgres) Truncate(ctx context.Context) error {
-	_, err := p.pool.Exec(ctx, "TRUNCATE environments, flags, flag_configs, segments, api_keys, audit_log RESTART IDENTITY CASCADE")
+	_, err := p.pool.Exec(ctx, "TRUNCATE environments, flags, flag_configs, segments, api_keys, audit_log, flag_usage RESTART IDENTITY CASCADE")
 	return err
 }
 
@@ -559,4 +559,79 @@ func (t *pgTx) Publish(ctx context.Context, c Change) error {
 	}
 	_, err = t.tx.Exec(ctx, "SELECT pg_notify($1, $2)", notifyChannel, string(payload))
 	return err
+}
+
+func (t *pgTx) AddUsage(ctx context.Context, rows []UsageRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	n := len(rows)
+	envs, flags, variations := make([]string, n), make([]string, n), make([]int32, n)
+	hours, counts, lasts := make([]time.Time, n), make([]int64, n), make([]time.Time, n)
+	for i, r := range rows {
+		envs[i], flags[i], variations[i] = r.Env, r.Flag, int32(r.Variation) //nolint:gosec // validated to be small
+		hours[i], counts[i], lasts[i] = r.Hour, r.Count, r.LastAt
+	}
+	// Lock the flags first (in key order): a flag deleted at the same moment
+	// is then either gone before the join below or deleted after this commits,
+	// never a foreign key error or a deadlock.
+	if _, err := t.tx.Exec(ctx, "SELECT 1 FROM flags WHERE key = ANY($1) ORDER BY key FOR KEY SHARE", flags); err != nil {
+		return err
+	}
+	// Grouped because one INSERT cannot upsert the same row twice; ordered so
+	// that replicas flushing at the same time lock rows in the same order.
+	_, err := t.tx.Exec(ctx, `
+		INSERT INTO flag_usage AS f (env_key, flag_key, variation, hour, count, last_at)
+		SELECT u.env, u.flag, u.variation, u.hour, sum(u.count), max(u.last_at)
+		FROM unnest($1::text[], $2::text[], $3::int[], $4::timestamptz[], $5::bigint[], $6::timestamptz[])
+			AS u (env, flag, variation, hour, count, last_at)
+		JOIN environments e ON e.key = u.env
+		JOIN flags ON flags.key = u.flag
+		GROUP BY 1, 2, 3, 4
+		ORDER BY 1, 2, 3, 4
+		ON CONFLICT (env_key, flag_key, hour, variation) DO UPDATE
+		SET count = f.count + EXCLUDED.count, last_at = greatest(f.last_at, EXCLUDED.last_at)`,
+		envs, flags, variations, hours, counts, lasts)
+	return mapErr(err)
+}
+
+func (t *pgTx) UsageTotals(ctx context.Context, env, flag string, since time.Time) ([]UsageTotal, error) {
+	rows, err := t.tx.Query(ctx, `
+		SELECT env_key, flag_key, variation, coalesce(sum(count) FILTER (WHERE hour >= $3), 0)::bigint, min(hour), max(last_at)
+		FROM flag_usage
+		WHERE ($1 = '' OR env_key = $1) AND ($2 = '' OR flag_key = $2)
+		GROUP BY env_key, flag_key, variation
+		ORDER BY env_key COLLATE "C", flag_key COLLATE "C", variation`, env, flag, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (UsageTotal, error) {
+		var u UsageTotal
+		err := r.Scan(&u.Env, &u.Flag, &u.Variation, &u.Count, &u.FirstHour, &u.LastAt)
+		return u, err
+	})
+}
+
+func (t *pgTx) UsageHours(ctx context.Context, flag string, since time.Time) ([]UsageRow, error) {
+	rows, err := t.tx.Query(ctx, `
+		SELECT env_key, flag_key, variation, hour, count, last_at FROM flag_usage
+		WHERE flag_key = $1 AND hour >= $2
+		ORDER BY hour, env_key COLLATE "C", variation`, flag, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (UsageRow, error) {
+		var u UsageRow
+		err := r.Scan(&u.Env, &u.Flag, &u.Variation, &u.Hour, &u.Count, &u.LastAt)
+		return u, err
+	})
+}
+
+func (t *pgTx) PruneUsage(ctx context.Context, before time.Time) (int64, error) {
+	tag, err := t.tx.Exec(ctx, `
+		DELETE FROM flag_usage u
+		WHERE u.hour < $1 AND EXISTS (
+			SELECT 1 FROM flag_usage n
+			WHERE n.env_key = u.env_key AND n.flag_key = u.flag_key AND n.hour > u.hour)`, before)
+	return tag.RowsAffected(), mapErr(err)
 }

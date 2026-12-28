@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import type { EnvConfig, Flag } from "../src/api/types";
+import type { EnvConfig, Flag, FlagUsageSummary } from "../src/api/types";
 
 const TOKEN = "good-token-0123456789";
 
@@ -36,6 +36,9 @@ function fakeServer() {
       environments: { development: cfg(), production: cfg() },
     },
   };
+  // Usage per flag; anything not listed was never evaluated and is new.
+  const usage: Record<string, Partial<FlagUsageSummary>> = {};
+  const usageOf = (flag: string): FlagUsageSummary => ({ flag, status: "new", total: 0, lastEvaluatedAt: null, variations: [], ...usage[flag] });
   const calls: { method: string; path: string; body: unknown }[] = [];
   const envs = [
     { key: "development", name: "Development", color: "#3b82f6", version: 1, createdAt: "" },
@@ -97,6 +100,13 @@ function fakeServer() {
       c[m[2]!] = { ...c[m[2]!]!, ...rest, version: body.version + 1 };
       return json(200, c[m[2]!]);
     }
+    if (p.match(/^\/api\/v1\/environments\/[^/]+\/usage$/)) return json(200, { environment: "", days: 7, reportingSince: null, items: Object.keys(flags).map(usageOf) });
+    if ((m = p.match(/^\/api\/v1\/flags\/([^/]+)\/usage$/))) {
+      const days = Number(url.searchParams.get("days"));
+      const u = usageOf(m[1]!);
+      const series = Array.from({ length: days }, (_, i) => ({ start: new Date(Date.UTC(2026, 11, 1 + i)).toISOString(), counts: i === days - 1 ? u.variations : [] }));
+      return json(200, { days, interval: "day", environments: { development: { ...u, series }, production: { ...usageOf(""), series } } });
+    }
     if (p.match(/\/segments$/)) return json(200, { items: [{ key: "beta", name: "Beta", included: [], excluded: [], rules: [], salt: "", version: 1, env: "development", createdAt: "", updatedAt: "" }] });
     if (p.match(/\/keys$/) && method === "POST") return json(201, { id: "key_1", env: "development", name: body.name, prefix: "ffsdk_abcdef", createdAt: new Date().toISOString(), secret: "ffsdk_abcdef_SECRET" });
     if (p.match(/\/keys$/)) return json(200, { items: [] });
@@ -105,6 +115,7 @@ function fakeServer() {
   });
   return {
     flags,
+    usage,
     envs,
     calls,
     fetchMock,
@@ -310,5 +321,44 @@ describe("dashboard", () => {
     const rules = (put.body as { rules: { id: string; description: string }[] }).rules;
     expect(rules.map((r) => r.description)).toEqual(["staff", "staff (copy)"]);
     expect(rules[0]!.id).not.toBe(rules[1]!.id);
+  });
+
+  it("lists flags that can be removed", async () => {
+    const day = 86_400_000;
+    const add = (key: string, name: string) => (srv.flags[key] = { ...srv.flags["new-checkout"]!, key, name });
+    add("done", "Done");
+    add("gone", "Gone");
+    srv.usage["new-checkout"] = { status: "active", total: 12_345, lastEvaluatedAt: new Date().toISOString() };
+    srv.usage.done = { status: "launched", total: 7, lastEvaluatedAt: new Date().toISOString() };
+    srv.usage.gone = { status: "inactive", lastEvaluatedAt: new Date(Date.now() - 40 * day).toISOString() };
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp();
+    const row = async (name: string) => (await screen.findByRole("link", { name })).closest("tr")!;
+    await waitFor(async () => expect(await row("New checkout")).toHaveTextContent("12.3Kjust now"));
+    expect(await row("Done")).toHaveTextContent("7Fully launched");
+    expect(await row("Gone")).toHaveTextContent("0Not evaluated40d ago");
+    await user.click(screen.getByLabelText("Removal candidates"));
+    expect(screen.getAllByRole("row").slice(1).map((r) => within(r).getByRole("link").textContent)).toEqual(["Done", "Gone"]);
+  });
+
+  it("charts a flag's usage and warns before archiving it", async () => {
+    srv.usage["new-checkout"] = { status: "launched", total: 1500, lastEvaluatedAt: new Date().toISOString(), variations: [{ variation: null, count: 300 }, { variation: 0, count: 1200 }] };
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp("/flags/new-checkout");
+    await user.click(await screen.findByRole("tab", { name: "Usage" }));
+    expect(await screen.findByRole("heading", { name: "1,500 evaluations in development, last 7 days" })).toBeInTheDocument();
+    expect(screen.getByTestId("usage-status")).toHaveTextContent("Fully launched");
+    expect(screen.getByText(/Everyone got "On"/)).toBeInTheDocument();
+    expect(screen.getAllByTestId("usage-row").map((r) => r.textContent)).toEqual(["On1,20080.0%", "Code default30020.0%"]);
+    const bar = screen.getByRole("img", { name: "Dec 7: On 1,200, Code default 300" });
+    await user.hover(bar);
+    expect(within(bar).getByRole("presentation")).toHaveTextContent("Dec 71,200On300Code default");
+    await user.selectOptions(screen.getByLabelText("Time range"), "Last 30 days");
+    await waitFor(() => expect(screen.getAllByRole("img", { name: /^(Dec|Jan) \d+:/ })).toHaveLength(30));
+
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    expect(await screen.findByTestId("still-in-use")).toHaveTextContent("1,500 evaluations in development in the last 7 days. After archiving");
   });
 });

@@ -6,11 +6,12 @@ import type { Flag, Variation } from "../api/types";
 import { AuditList } from "../components/AuditList";
 import { TargetingEditor } from "../components/TargetingEditor";
 import { EnvDot, ErrorBox, Switch } from "../components/ui";
+import { StillInUse, UsageTab } from "../components/UsageTab";
 import { splitList, variationLabel } from "../lib/targeting";
 import { usePollInterval } from "../live";
 import { useEnv } from "../state";
 
-type Tab = "targeting" | "variations" | "settings" | "history";
+type Tab = "targeting" | "usage" | "variations" | "settings" | "history";
 
 export function FlagPage() {
   const { key = "" } = useParams();
@@ -58,13 +59,14 @@ export function FlagPage() {
       </div>
       <ErrorBox error={toggle.error} />
       <div className="tabs" role="tablist">
-        {(["targeting", "variations", "settings", "history"] as Tab[]).map((t) => (
+        {(["targeting", "usage", "variations", "settings", "history"] as Tab[]).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
             {t[0]!.toUpperCase() + t.slice(1)}
           </button>
         ))}
       </div>
       {tab === "targeting" && config && <TargetingEditor key={env} flag={flag} env={env} config={config} />}
+      {tab === "usage" && <UsageTab flag={flag} env={env} />}
       {tab === "variations" && <VariationsTab flag={flag} />}
       {tab === "settings" && <SettingsTab flag={flag} />}
       {tab === "history" && (
@@ -197,6 +199,7 @@ function SettingsTab({ flag }: { flag: Flag }) {
             ? "Archived flags are invisible to SDKs (they serve your code's default). Restore to bring it back, or delete it permanently."
             : "Archive a flag once it is fully rolled out and removed from code. SDKs will serve your code's default value."}
         </p>
+        <StillInUse flag={flag} />
         <ErrorBox error={archive.error ?? del.error} />
         <div className="row">
           <button className={flag.archived ? "" : "danger"} onClick={() => archive.mutate(!flag.archived)}>

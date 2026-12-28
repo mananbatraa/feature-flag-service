@@ -19,6 +19,7 @@ import (
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
+	"github.com/mananbatraa/feature-flag-service/internal/usage"
 )
 
 // AdminToken is accepted by every test server.
@@ -46,11 +47,15 @@ func Start(t testing.TB) *Server {
 	hub := stream.NewHub(svc, log, 256, m.HubMetrics())
 	done := make(chan struct{})
 	go func() { hub.Run(ctx, st); close(done) }()
-	h := api.New(api.Config{AdminTokens: map[string]string{AdminToken: "tester"}, Heartbeat: 200 * time.Millisecond}, svc, hub, st, log, m).Handler()
+	rec := usage.NewRecorder(st, log, usage.Config{FlushInterval: 20 * time.Millisecond}, m.UsageMetrics())
+	recDone := make(chan struct{})
+	go func() { rec.Run(ctx); close(recDone) }()
+	h := api.New(api.Config{AdminTokens: map[string]string{AdminToken: "tester"}, Heartbeat: 200 * time.Millisecond}, svc, hub, st, rec, log, m).Handler()
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		cancel()
 		<-done
+		<-recDone
 		srv.Close()
 	})
 	return &Server{Server: srv, Svc: svc, Hub: hub, t: t}

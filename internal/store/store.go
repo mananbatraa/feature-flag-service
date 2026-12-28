@@ -125,6 +125,34 @@ type AuditFilter struct {
 	Limit        int
 }
 
+// UsageDefault is the UsageRow variation for evaluations that returned the
+// caller's code default (an archived or malformed flag, or a wrong type).
+const UsageDefault = -1
+
+// UsageRow counts evaluations of one flag that served one variation during
+// one hour (UTC) in one environment.
+type UsageRow struct {
+	Env       string
+	Flag      string
+	Variation int
+	Hour      time.Time
+	Count     int64
+	// LastAt is when the latest of them was reported.
+	LastAt time.Time
+}
+
+// UsageTotal sums a flag variation's usage.
+type UsageTotal struct {
+	Env       string
+	Flag      string
+	Variation int
+	// Count covers the hours since the requested time only; FirstHour and
+	// LastAt cover everything retained.
+	Count     int64
+	FirstHour time.Time
+	LastAt    time.Time
+}
+
 // ChangeKind says what a Change is about.
 type ChangeKind string
 
@@ -187,6 +215,18 @@ type Tx interface {
 
 	InsertAudit(ctx context.Context, e AuditEntry) error
 	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
+
+	// AddUsage adds counts to the hourly rollup. Rows for flags or
+	// environments that do not exist are ignored.
+	AddUsage(ctx context.Context, rows []UsageRow) error
+	// UsageTotals sums usage per environment, flag and variation, in that
+	// order. An empty env or flag matches all.
+	UsageTotals(ctx context.Context, env, flag string, since time.Time) ([]UsageTotal, error)
+	// UsageHours returns a flag's hourly rows since the given time, oldest first.
+	UsageHours(ctx context.Context, flag string, since time.Time) ([]UsageRow, error)
+	// PruneUsage deletes hours before the given time, except each flag's
+	// newest hour per environment, so "last evaluated" is never forgotten.
+	PruneUsage(ctx context.Context, before time.Time) (int64, error)
 
 	// Publish queues a change for delivery after commit.
 	Publish(ctx context.Context, c Change) error

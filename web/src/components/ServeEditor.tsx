@@ -1,7 +1,6 @@
 import type { Variation } from "../api/types";
 import { variationLabel, type ServeForm } from "../lib/targeting";
-
-const COLORS = ["#4f46e5", "#f59e0b", "#10b981", "#ef4444", "#8b5cf6", "#06b6d4"];
+import { variationColor } from "../lib/usage";
 
 export function ServeEditor({ serve, onChange, variations, label }: { serve: ServeForm; onChange: (s: ServeForm) => void; variations: Variation[]; label: string }) {
   const total = serve.percents.reduce((a, p) => a + (Number.parseFloat(p) || 0), 0);
@@ -24,7 +23,7 @@ export function ServeEditor({ serve, onChange, variations, label }: { serve: Ser
         <>
           {variations.map((v, i) => (
             <label key={i} className="row small" style={{ gap: 4 }}>
-              <span className="dot" style={{ background: COLORS[i % COLORS.length] }} />
+              <span className="dot" style={{ background: variationColor(i) }} />
               {variationLabel(v, i)}
               <input
                 aria-label={`${label}: percent for ${variationLabel(v, i)}`}
@@ -38,7 +37,7 @@ export function ServeEditor({ serve, onChange, variations, label }: { serve: Ser
           ))}
           <div className="rollout-bar" aria-hidden>
             {serve.percents.map((p, i) => (
-              <div key={i} style={{ width: `${Math.max(0, Number.parseFloat(p) || 0)}%`, background: COLORS[i % COLORS.length] }} />
+              <div key={i} style={{ width: `${Math.max(0, Number.parseFloat(p) || 0)}%`, background: variationColor(i) }} />
             ))}
           </div>
           <span className={`small ${Math.abs(total - 100) < 0.0005 ? "muted" : ""}`} style={{ color: Math.abs(total - 100) < 0.0005 ? undefined : "var(--danger)" }}>

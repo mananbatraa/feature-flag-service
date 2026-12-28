@@ -12,11 +12,18 @@ Run 3 (final polish):
 
 Test status (run 3 end): Go all packages pass with `-race` (in-memory; Postgres variants run in CI); TS SDK 66 vitest pass (+1 live-server integration in CI); web 29 vitest + 7 Playwright e2e pass; web typecheck + lint clean. No Go code changed this run (golangci-lint 0 issues at run 2).
 
+## Improvement, Dec 22: usage insights and removal candidates
+
+- `POST /sdk/v1/usage` (own rate-limit bucket) -> `internal/usage` recorder (in-memory sums, flush every `FFS_USAGE_FLUSH_INTERVAL`, hourly prune by `FFS_USAGE_RETENTION`) -> `flag_usage` hourly rollup (migration 0002). Named flags in `/sdk/v1/evaluate` count too; evaluate-all and the debugger do not.
+- `internal/service/usage.go`: status per flag and environment (`active`, `launched`, `inactive`, `new`, `unknown`), per-flag series.
+- SDKs: `sdk/go/ffclient/usage.go`, `sdk/ts/src/usage.ts`. A report in flight is never cancelled by close, because it would be sent again and counted twice.
+- Dashboard: Evaluations column and "Removal candidates" filter, Usage tab (stacked columns + table), "code still asks for this flag" warning. Variation colors now come from `variationColor` in `web/src/lib/usage.ts` everywhere.
+
 ## Possible follow-ups
 
-1. Per-flag "last evaluated" insights from `/sdk/v1/evaluate` and SDK event batches.
-2. Scheduled changes (turn a flag on at a time) and approval workflow for production.
-3. Keyboard reordering of rules (Alt+↑/↓) and an undo for deleted rules.
+1. Scheduled changes (turn a flag on at a time) and approval workflow for production.
+2. Keyboard reordering of rules (Alt+↑/↓) and an undo for deleted rules.
+3. Find a removal candidate's references in code (a CLI that greps a repository for flag keys).
 
 ## Dec 18, run 2 (5:50 PM IST): live dashboard, rate limiting, SDK cache, React hooks
 

@@ -1,4 +1,4 @@
-import type { APIKey, AuditEntry, EnvConfig, Environment, EvalResult, Flag, Kind, Prerequisite, Problem, Rule, Segment, SegmentRule, Serve, Target, Variation } from "./types";
+import type { APIKey, AuditEntry, EnvConfig, Environment, EnvUsage, EvalResult, Flag, FlagUsage, Kind, Prerequisite, Problem, Rule, Segment, SegmentRule, Serve, Target, Variation } from "./types";
 
 const TOKEN_KEY = "ffs.adminToken";
 
@@ -109,6 +109,9 @@ export const api = {
   toggle: (key: string, env: string, enabled: boolean, comment?: string) =>
     request<EnvConfig>("POST", `/api/v1/flags/${enc(key)}/environments/${enc(env)}/toggle`, { enabled, comment }),
   updateConfig: (key: string, env: string, input: ConfigInput) => request<EnvConfig>("PUT", `/api/v1/flags/${enc(key)}/environments/${enc(env)}`, input),
+
+  envUsage: (env: string, days = 7) => request<EnvUsage>("GET", `/api/v1/environments/${enc(env)}/usage?days=${days}`),
+  flagUsage: (key: string, days = 7) => request<FlagUsage>("GET", `/api/v1/flags/${enc(key)}/usage?days=${days}`),
 
   segments: (env: string) => request<{ items: Segment[] }>("GET", `/api/v1/environments/${enc(env)}/segments`).then((r) => r.items),
   createSegment: (env: string, input: SegmentInput) => request<Segment>("POST", `/api/v1/environments/${enc(env)}/segments`, input),

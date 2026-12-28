@@ -27,7 +27,14 @@ type Config struct {
 	// the SDK endpoints; 0 disables limiting. SDKRateBurst is the bucket size.
 	SDKRateLimit float64
 	SDKRateBurst int
+	// UsageFlushInterval is how often counted evaluations are written to the
+	// store; UsageRetention is how long hourly usage is kept.
+	UsageFlushInterval time.Duration
+	UsageRetention     time.Duration
 }
+
+// MinUsageRetention leaves room for the longest usage report (30 days).
+const MinUsageRetention = 31 * 24 * time.Hour
 
 // Load reads the configuration; getenv is os.Getenv outside tests.
 func Load(getenv func(string) string) (Config, error) {
@@ -57,16 +64,22 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := c.LogLevel.UnmarshalText([]byte(get("FFS_LOG_LEVEL", "info"))); err != nil {
 		errs = append(errs, fmt.Errorf("FFS_LOG_LEVEL: %w", err))
 	}
-	for name, dst := range map[string]*time.Duration{
-		"FFS_SSE_HEARTBEAT":    &c.SSEHeartbeat,
-		"FFS_SHUTDOWN_TIMEOUT": &c.ShutdownTimeout,
+	for _, v := range []struct {
+		name, def string
+		dst       *time.Duration
+	}{
+		{"FFS_SSE_HEARTBEAT", "15s", &c.SSEHeartbeat},
+		{"FFS_SHUTDOWN_TIMEOUT", "10s", &c.ShutdownTimeout},
+		{"FFS_USAGE_FLUSH_INTERVAL", "10s", &c.UsageFlushInterval},
+		{"FFS_USAGE_RETENTION", "2160h", &c.UsageRetention},
 	} {
-		def := map[string]string{"FFS_SSE_HEARTBEAT": "15s", "FFS_SHUTDOWN_TIMEOUT": "10s"}[name]
-		d, err := time.ParseDuration(get(name, def))
+		d, err := time.ParseDuration(get(v.name, v.def))
 		if err != nil || d <= 0 {
-			errs = append(errs, fmt.Errorf("%s: must be a positive duration", name))
+			errs = append(errs, fmt.Errorf("%s: must be a positive duration", v.name))
+		} else if v.dst == &c.UsageRetention && d < MinUsageRetention {
+			errs = append(errs, fmt.Errorf("%s: must be at least %s, to cover the 30-day report", v.name, MinUsageRetention))
 		}
-		*dst = d
+		*v.dst = d
 	}
 	if c.SSEBuffer, err = strconv.Atoi(get("FFS_SSE_BUFFER", "256")); err != nil || c.SSEBuffer <= 0 {
 		errs = append(errs, errors.New("FFS_SSE_BUFFER: must be a positive integer"))

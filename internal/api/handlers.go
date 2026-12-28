@@ -11,6 +11,7 @@ import (
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
+	"github.com/mananbatraa/feature-flag-service/internal/usage"
 )
 
 func (s *Server) me(w http.ResponseWriter, _ *http.Request, actor string) {
@@ -281,7 +282,10 @@ type evaluateRequest struct {
 	Flags   []string     `json:"flags"`
 }
 
-func (s *Server) evaluate(w http.ResponseWriter, r *http.Request, env string) {
+// evaluate answers both evaluate endpoints. With countUsage, flags the
+// caller named are counted as used; an "evaluate everything" request says
+// nothing about which flags the application needs, so it is not.
+func (s *Server) evaluate(w http.ResponseWriter, r *http.Request, env string, countUsage bool) {
 	var in evaluateRequest
 	if !decode(w, r, &in) {
 		return
@@ -299,6 +303,13 @@ func (s *Server) evaluate(w http.ResponseWriter, r *http.Request, env string) {
 		for _, k := range in.Flags {
 			results[k] = eval.Evaluate(rs, k, in.Context)
 		}
+		if countUsage {
+			counts := make([]usage.Count, 0, len(results))
+			for k, res := range results {
+				counts = append(counts, usage.Count{Flag: k, Variation: res.Variation, Count: 1})
+			}
+			s.usage.Record(rs, counts)
+		}
 	}
 	if s.metrics != nil {
 		for _, res := range results {
@@ -309,11 +320,11 @@ func (s *Server) evaluate(w http.ResponseWriter, r *http.Request, env string) {
 }
 
 func (s *Server) adminEvaluate(w http.ResponseWriter, r *http.Request, _ string) {
-	s.evaluate(w, r, r.PathValue("env"))
+	s.evaluate(w, r, r.PathValue("env"), false)
 }
 
 func (s *Server) sdkEvaluate(w http.ResponseWriter, r *http.Request, k store.APIKey) {
-	s.evaluate(w, r, k.Env)
+	s.evaluate(w, r, k.Env, true)
 }
 
 func (s *Server) ruleset(w http.ResponseWriter, r *http.Request, k store.APIKey) {

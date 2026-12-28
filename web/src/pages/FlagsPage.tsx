@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api/client";
-import type { Flag, Kind, Variation } from "../api/types";
+import type { Flag, FlagUsageSummary, Kind, Variation } from "../api/types";
 import { EnvDot, ErrorBox, Empty, Modal, Switch, timeAgo } from "../components/ui";
+import { USAGE_POLL_MS } from "../components/UsageTab";
 import { describeServe, slug, sortFlags, splitList, type FlagSort, type FlagSortKey } from "../lib/targeting";
+import { formatCount, isRemovalCandidate, STATUS_LABEL } from "../lib/usage";
 import { usePollInterval } from "../live";
 import { useEnv } from "../state";
 
@@ -20,6 +22,10 @@ export function FlagsPage() {
   const poll = usePollInterval();
   const { data: flags = [], isLoading, error } = useQuery({ queryKey: ["flags", archived], queryFn: () => api.flags(archived), refetchInterval: poll });
 
+  const [cleanup, setCleanup] = useState(false);
+  const usageQuery = useQuery({ queryKey: ["usage", "env", env], queryFn: () => api.envUsage(env), enabled: env !== "", refetchInterval: USAGE_POLL_MS });
+  const usage = useMemo(() => new Map((usageQuery.data?.items ?? []).map((u) => [u.flag, u])), [usageQuery.data]);
+
   const toggle = useMutation({
     mutationFn: ({ key, enabled }: { key: string; enabled: boolean }) => api.toggle(key, env, enabled),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["flags"] }),
@@ -30,6 +36,7 @@ export function FlagsPage() {
     flags.filter((f) => {
       const q = search.trim().toLowerCase();
       if (q && !f.key.includes(q) && !f.name.toLowerCase().includes(q) && !f.description.toLowerCase().includes(q)) return false;
+      if (cleanup && !archived && !isRemovalCandidate(usage.get(f.key)?.status)) return false;
       return !tag || (f.tags ?? []).includes(tag);
     }),
     sort,
@@ -61,11 +68,16 @@ export function FlagsPage() {
             <option key={t}>{t}</option>
           ))}
         </select>
+        {!archived && (
+          <label className="row small muted" title={`Flags not evaluated in ${env} in the last 7 days, or serving everyone the same value`}>
+            <input type="checkbox" checked={cleanup} onChange={(e) => setCleanup(e.target.checked)} /> Removal candidates
+          </label>
+        )}
         <label className="row small muted">
           <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Show archived
         </label>
       </div>
-      <ErrorBox error={error ?? toggle.error} />
+      <ErrorBox error={error ?? toggle.error ?? usageQuery.error} />
       <div className="panel" style={{ padding: 0 }}>
         {isLoading ? (
           <Empty>Loading…</Empty>
@@ -78,6 +90,7 @@ export function FlagsPage() {
                 <SortHeader label="Flag" by="name" sort={sort} onSort={changeSort} />
                 <th>Serving in {env}</th>
                 <th>Environments</th>
+                <th>Evaluations (7d)</th>
                 <SortHeader label="Updated" by="updated" sort={sort} onSort={changeSort} />
                 {archived ? <th style={{ width: 70 }} /> : <SortHeader label="On" by="status" sort={sort} onSort={changeSort} style={{ width: 70 }} />}
               </tr>
@@ -106,6 +119,9 @@ export function FlagsPage() {
                         ))}
                       </div>
                     </td>
+                    <td className="small">
+                      <UsageCell usage={usage.get(f.key)} archived={archived} />
+                    </td>
                     <td className="small muted">{timeAgo(c?.updatedAt ?? f.updatedAt)}</td>
                     <td onClick={(e) => e.stopPropagation()}>
                       {!archived && c && (
@@ -130,6 +146,18 @@ export function FlagsPage() {
         />
       )}
     </div>
+  );
+}
+
+function UsageCell({ usage, archived }: { usage: FlagUsageSummary | undefined; archived: boolean }) {
+  if (!usage) return <span className="muted">…</span>;
+  const pill = archived ? (usage.total > 0 ? "Still in code" : "") : isRemovalCandidate(usage.status) ? STATUS_LABEL[usage.status] : "";
+  return (
+    <>
+      {usage.status === "unknown" || usage.status === "new" ? <span className="muted">{STATUS_LABEL[usage.status]}</span> : formatCount(usage.total)}
+      {pill && <span className="pill candidate">{pill}</span>}
+      {usage.lastEvaluatedAt && <div className="muted">{timeAgo(usage.lastEvaluatedAt)}</div>}
+    </>
   );
 }
 

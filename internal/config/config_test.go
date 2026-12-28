@@ -63,6 +63,8 @@ func TestErrors(t *testing.T) {
 		"bad pair":       {"FFS_ADMIN_TOKENS": "justatoken0123456789"},
 		"dup token":      {"FFS_ADMIN_TOKENS": "a:0123456789abcdef,b:0123456789abcdef"},
 		"bad duration":   {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SSE_HEARTBEAT": "soon"},
+		"bad flush":      {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_USAGE_FLUSH_INTERVAL": "0s"},
+		"low retention":  {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_USAGE_RETENTION": "24h"},
 		"bad buffer":     {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SSE_BUFFER": "-1"},
 		"bad bool":       {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SEED_DEMO": "maybe"},
 		"negative rate":  {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SDK_RATE_LIMIT": "-1"},

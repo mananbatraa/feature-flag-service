@@ -23,6 +23,7 @@ import (
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
+	"github.com/mananbatraa/feature-flag-service/internal/usage"
 )
 
 // Config configures the HTTP layer.
@@ -53,14 +54,15 @@ type Server struct {
 	log     *slog.Logger
 	metrics *metrics.Metrics
 	limiter *ratelimit.Limiter
+	usage   *usage.Recorder
 }
 
 // New returns a Server.
-func New(cfg Config, svc *service.Service, hub *stream.Hub, st store.Store, log *slog.Logger, m *metrics.Metrics) *Server {
+func New(cfg Config, svc *service.Service, hub *stream.Hub, st store.Store, rec *usage.Recorder, log *slog.Logger, m *metrics.Metrics) *Server {
 	if cfg.Heartbeat <= 0 {
 		cfg.Heartbeat = 15 * time.Second
 	}
-	return &Server{cfg: cfg, svc: svc, hub: hub, st: st, log: log, metrics: m,
+	return &Server{cfg: cfg, svc: svc, hub: hub, st: st, log: log, metrics: m, usage: rec,
 		limiter: ratelimit.New(cfg.SDKRateLimit, cfg.SDKRateBurst)}
 }
 
@@ -81,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	admin("DELETE /api/v1/flags/{key}", s.deleteFlag)
 	admin("POST /api/v1/flags/{key}/archive", s.archiveFlag(true))
 	admin("POST /api/v1/flags/{key}/restore", s.archiveFlag(false))
+	admin("GET /api/v1/flags/{key}/usage", s.flagUsage)
 	admin("PUT /api/v1/flags/{key}/environments/{env}", s.updateConfig)
 	admin("POST /api/v1/flags/{key}/environments/{env}/toggle", s.toggle)
 	admin("GET /api/v1/environments/{env}/segments", s.listSegments)
@@ -92,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /api/v1/environments/{env}/keys", s.createKey)
 	admin("DELETE /api/v1/environments/{env}/keys/{id}", s.revokeKey)
 	admin("POST /api/v1/environments/{env}/evaluate", s.adminEvaluate)
+	admin("GET /api/v1/environments/{env}/usage", s.envUsage)
 	admin("GET /api/v1/audit", s.listAudit)
 	admin("GET /api/v1/events", s.adminEvents)
 
@@ -101,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	sdk("GET /sdk/v1/ruleset", s.ruleset)
 	sdk("GET /sdk/v1/stream", s.stream)
 	sdk("POST /sdk/v1/evaluate", s.sdkEvaluate)
+	sdk(usageRoute, s.reportUsage)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -287,7 +292,13 @@ func (s *Server) requireSDKKey(h func(http.ResponseWriter, *http.Request, store.
 			s.fail(w, r, err)
 			return
 		}
-		if ok, wait := s.limiter.Allow(k.ID); !ok {
+		bucket := k.ID
+		if r.Pattern == usageRoute {
+			// Usage reports have their own budget: many clients reporting at
+			// once must not keep others from loading their ruleset.
+			bucket += "/usage"
+		}
+		if ok, wait := s.limiter.Allow(bucket); !ok {
 			if s.metrics != nil {
 				s.metrics.RateLimited.WithLabelValues(r.Pattern).Inc()
 			}

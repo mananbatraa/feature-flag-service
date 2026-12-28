@@ -1,6 +1,7 @@
 import { evaluate, evaluateAll } from "./evaluate.js";
 import { readSSE } from "./sse.js";
 import type { EvalContext, EvalResult, Flag, JSONValue, Ruleset, Segment } from "./types.js";
+import { UsageReporter, type ReportOutcome, type UsageCount } from "./usage.js";
 
 export interface Logger {
   warn(msg: string, ...args: unknown[]): void;
@@ -26,6 +27,12 @@ export interface ClientOptions {
   /** Start from this ruleset before the server answers. */
   bootstrap?: Ruleset;
   cache?: RulesetCache;
+  /** How often to report which flags were evaluated and what they served
+   * (default: one minute, jittered). Only counts are sent, never contexts;
+   * the dashboard uses them to find flags that can be removed. */
+  usageIntervalMs?: number;
+  /** Turns usage reports off. */
+  disableUsage?: boolean;
 }
 
 export interface ChangeEvent {
@@ -78,16 +85,18 @@ export class FlagClient {
   private readyResolve!: () => void;
   private readonly readyPromise: Promise<void>;
   private lastError: Error | null = null;
-  private readonly opts: Required<Omit<ClientOptions, "bootstrap" | "cache" | "fetch" | "logger">> & ClientOptions;
+  private readonly opts: Required<Omit<ClientOptions, "bootstrap" | "cache" | "fetch" | "logger" | "disableUsage">> & ClientOptions;
   private readonly doFetch: typeof fetch;
   private readonly log: Logger;
   private loop: Promise<void> | null = null;
+  private usage: UsageReporter | null = null;
 
   constructor(options: ClientOptions) {
     this.opts = {
       initialBackoffMs: 500,
       maxBackoffMs: 30_000,
       readTimeoutMs: 45_000,
+      usageIntervalMs: 60_000,
       ...options,
       baseUrl: options.baseUrl.replace(/\/+$/, ""),
     };
@@ -99,7 +108,13 @@ export class FlagClient {
 
   /** Starts streaming; called by createClient. */
   start(): this {
-    if (!this.loop) this.loop = this.run();
+    if (!this.loop) {
+      if (!this.opts.disableUsage) {
+        this.usage = new UsageReporter({ intervalMs: this.opts.usageIntervalMs, send: (counts, last) => this.sendUsage(counts, last) });
+        this.usage.start();
+      }
+      this.loop = this.run();
+    }
     return this;
   }
 
@@ -142,13 +157,18 @@ export class FlagClient {
   }
 
   variationDetail(key: string, ctx: EvalContext): EvalResult {
-    return evaluate(this.ruleset, key, ctx);
+    const rs = this.ruleset;
+    const r = evaluate(rs, key, ctx);
+    this.usage?.record(rs, key, r, false);
+    return r;
   }
 
   private typed<T>(key: string, ctx: EvalContext, def: T, check: (v: unknown) => boolean): T {
-    const r = this.variationDetail(key, ctx);
-    if (r.variation === null || !check(r.value)) return def;
-    return r.value as T;
+    const rs = this.ruleset;
+    const r = evaluate(rs, key, ctx);
+    const ok = r.variation !== null && check(r.value);
+    this.usage?.record(rs, key, r, !ok);
+    return ok ? (r.value as T) : def;
   }
 
   boolVariation(key: string, ctx: EvalContext, def: boolean): boolean {
@@ -167,7 +187,8 @@ export class FlagClient {
     return this.typed(key, ctx, def, () => true);
   }
 
-  /** Evaluates every flag (e.g. to bootstrap a page). */
+  /** Evaluates every flag (e.g. to bootstrap a page). Not counted as usage:
+   * it does not show which flags the code needs. */
   allFlags(ctx: EvalContext): Record<string, JSONValue> {
     const out: Record<string, JSONValue> = {};
     if (!this.ruleset) return out;
@@ -177,10 +198,37 @@ export class FlagClient {
     return out;
   }
 
-  /** Stops streaming. */
+  /** Stops streaming and sends a last usage report, waiting at most two
+   * seconds for it. */
   async close(): Promise<void> {
     this.stop.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const giveUp = new Promise<void>((resolve) => (timer = setTimeout(resolve, 2000)));
+    await Promise.race([this.usage?.close(), giveUp]);
+    clearTimeout(timer);
     await this.loop;
+  }
+
+  /** Not tied to close(): aborting a report the server has already counted
+   * would lead to counting it twice. */
+  private async sendUsage(counts: UsageCount[], keepalive: boolean): Promise<ReportOutcome> {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 10_000);
+    try {
+      const res = await this.doFetch(this.opts.baseUrl + "/sdk/v1/usage", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.opts.sdkKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ counts }),
+        keepalive, // lets the request outlive the page
+        signal: ac.signal,
+      });
+      await res.body?.cancel();
+      if (res.ok) return "ok";
+      if ([401, 403, 404, 405].includes(res.status)) return "stop";
+      return res.status === 429 || res.status >= 500 ? "retry" : "drop";
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private emit(ev: ChangeEvent) {

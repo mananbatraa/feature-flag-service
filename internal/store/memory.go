@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -30,6 +31,13 @@ type memState struct {
 	keys     map[string]APIKey
 	audit    []AuditEntry
 	auditSeq int64
+	usage    map[usageKey]UsageRow
+}
+
+type usageKey struct {
+	env, flag string
+	variation int
+	hour      int64
 }
 
 // NewMemory returns an empty in-memory store.
@@ -41,6 +49,7 @@ func NewMemory() *Memory {
 			configs:  map[[2]string]EnvConfig{},
 			segments: map[[2]string]Segment{},
 			keys:     map[string]APIKey{},
+			usage:    map[usageKey]UsageRow{},
 		},
 		listeners: map[int]func(Change){},
 	}
@@ -55,6 +64,7 @@ func (s *memState) clone() *memState {
 		keys:     maps.Clone(s.keys),
 		audit:    slices.Clone(s.audit),
 		auditSeq: s.auditSeq,
+		usage:    maps.Clone(s.usage),
 	}
 }
 
@@ -201,6 +211,11 @@ func (t *memTx) DeleteFlag(_ context.Context, key string) error {
 	for k := range t.st.configs {
 		if k[1] == key {
 			delete(t.st.configs, k)
+		}
+	}
+	for k := range t.st.usage {
+		if k.flag == key {
+			delete(t.st.usage, k)
 		}
 	}
 	return nil
@@ -384,4 +399,85 @@ func (t *memTx) ListAudit(_ context.Context, f AuditFilter) ([]AuditEntry, error
 func (t *memTx) Publish(_ context.Context, c Change) error {
 	t.changes = append(t.changes, c)
 	return nil
+}
+
+func (t *memTx) AddUsage(_ context.Context, rows []UsageRow) error {
+	for _, r := range rows {
+		_, okEnv := t.st.envs[r.Env]
+		_, okFlag := t.st.flags[r.Flag]
+		if !okEnv || !okFlag {
+			continue
+		}
+		k := usageKey{r.Env, r.Flag, r.Variation, r.Hour.Unix()}
+		if old, ok := t.st.usage[k]; ok {
+			r.Count += old.Count
+			if old.LastAt.After(r.LastAt) {
+				r.LastAt = old.LastAt
+			}
+		}
+		t.st.usage[k] = r
+	}
+	return nil
+}
+
+func (t *memTx) UsageTotals(_ context.Context, env, flag string, since time.Time) ([]UsageTotal, error) {
+	type key struct {
+		env, flag string
+		variation int
+	}
+	sums := map[key]UsageTotal{}
+	for _, r := range t.st.usage {
+		if (env != "" && r.Env != env) || (flag != "" && r.Flag != flag) {
+			continue
+		}
+		k := key{r.Env, r.Flag, r.Variation}
+		u, ok := sums[k]
+		if !ok {
+			u = UsageTotal{Env: r.Env, Flag: r.Flag, Variation: r.Variation, FirstHour: r.Hour}
+		}
+		if !r.Hour.Before(since) {
+			u.Count += r.Count
+		}
+		if r.Hour.Before(u.FirstHour) {
+			u.FirstHour = r.Hour
+		}
+		if r.LastAt.After(u.LastAt) {
+			u.LastAt = r.LastAt
+		}
+		sums[k] = u
+	}
+	return slices.SortedFunc(maps.Values(sums), func(a, b UsageTotal) int {
+		return cmp.Or(cmp.Compare(a.Env, b.Env), cmp.Compare(a.Flag, b.Flag), cmp.Compare(a.Variation, b.Variation))
+	}), nil
+}
+
+func (t *memTx) UsageHours(_ context.Context, flag string, since time.Time) ([]UsageRow, error) {
+	var out []UsageRow
+	for _, r := range t.st.usage {
+		if r.Flag == flag && !r.Hour.Before(since) {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b UsageRow) int {
+		return cmp.Or(a.Hour.Compare(b.Hour), cmp.Compare(a.Env, b.Env), cmp.Compare(a.Variation, b.Variation))
+	})
+	return out, nil
+}
+
+func (t *memTx) PruneUsage(_ context.Context, before time.Time) (int64, error) {
+	newest := map[[2]string]time.Time{}
+	for _, r := range t.st.usage {
+		k := [2]string{r.Env, r.Flag}
+		if r.Hour.After(newest[k]) {
+			newest[k] = r.Hour
+		}
+	}
+	var n int64
+	for k, r := range t.st.usage {
+		if r.Hour.Before(before) && r.Hour.Before(newest[[2]string{r.Env, r.Flag}]) {
+			delete(t.st.usage, k)
+			n++
+		}
+	}
+	return n, nil
 }
