@@ -2,9 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api/client";
-import type { Flag, FlagUsageSummary, Kind, Variation } from "../api/types";
+import type { Flag, FlagUsageSummary, Kind, ScheduledChange, Variation } from "../api/types";
 import { EnvDot, ErrorBox, Empty, Modal, Switch, timeAgo } from "../components/ui";
 import { USAGE_POLL_MS } from "../components/UsageTab";
+import { describeChange, timeUntil } from "../lib/schedule";
 import { describeServe, slug, sortFlags, splitList, type FlagSort, type FlagSortKey } from "../lib/targeting";
 import { formatCount, isRemovalCandidate, STATUS_LABEL } from "../lib/usage";
 import { usePollInterval } from "../live";
@@ -25,6 +26,14 @@ export function FlagsPage() {
   const [cleanup, setCleanup] = useState(false);
   const usageQuery = useQuery({ queryKey: ["usage", "env", env], queryFn: () => api.envUsage(env), enabled: env !== "", refetchInterval: USAGE_POLL_MS });
   const usage = useMemo(() => new Map((usageQuery.data?.items ?? []).map((u) => [u.flag, u])), [usageQuery.data]);
+
+  const { data: scheduled = [] } = useQuery({ queryKey: ["schedule", "env", env], queryFn: () => api.envSchedule(env), enabled: env !== "", refetchInterval: poll });
+  // The next change per flag: the list is in running order.
+  const nextChange = useMemo(() => {
+    const m = new Map<string, ScheduledChange>();
+    for (const c of scheduled) if (!m.has(c.flag)) m.set(c.flag, c);
+    return m;
+  }, [scheduled]);
 
   const toggle = useMutation({
     mutationFn: ({ key, enabled }: { key: string; enabled: boolean }) => api.toggle(key, env, enabled),
@@ -98,6 +107,7 @@ export function FlagsPage() {
             <tbody>
               {shown.map((f) => {
                 const c = f.environments[env];
+                const next = archived ? undefined : nextChange.get(f.key);
                 return (
                   <tr key={f.key} className="clickable" onClick={() => navigate(`/flags/${f.key}`)}>
                     <td>
@@ -108,7 +118,13 @@ export function FlagsPage() {
                         <code>{f.key}</code> · {f.kind} {(f.tags ?? []).map((t) => <span key={t} className="tag">{t}</span>)}
                       </div>
                     </td>
-                    <td className="small">{c ? (c.enabled ? describeServe(c.fallthrough, f.variations) + ((c.rules ?? []).length ? ` (+${(c.rules ?? []).length} rules)` : "") : <span className="muted">off</span>) : "—"}</td>
+                    <td className="small">{c ? (c.enabled ? describeServe(c.fallthrough, f.variations) + ((c.rules ?? []).length ? ` (+${(c.rules ?? []).length} rules)` : "") : <span className="muted">off</span>) : "—"}
+                      {next && (
+                        <div className="muted" data-testid="next-change" title={new Date(next.runAt).toLocaleString()}>
+                          {describeChange(next, f.variations)} {timeUntil(next.runAt)}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       <div className="row" style={{ gap: 10 }}>
                         {envs.map((e) => (

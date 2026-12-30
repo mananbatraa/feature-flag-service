@@ -178,3 +178,29 @@ test("evaluations made by an SDK show up as usage", async ({ page, request }) =>
   await page.getByRole("tab", { name: "Settings" }).click();
   await expect(page.getByTestId("still-in-use")).toContainText("25 evaluations in development");
 });
+
+test("a change scheduled in the dashboard is listed, and a due one is applied and shown live", async ({ page, request }) => {
+  const flagKey = `e2e-sched-${Date.now()}`;
+  const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+  await request.post("/api/v1/flags", { headers: auth, data: { key: flagKey, name: "Scheduled flag" } });
+  await signIn(page);
+  await page.goto(`/flags/${flagKey}`);
+  await page.getByRole("tab", { name: "Schedule" }).click();
+  await page.getByLabel("Scheduled state").selectOption("off");
+  await page.getByLabel("Schedule comment").fill("end of sale");
+  await page.getByRole("button", { name: "Schedule change" }).click();
+  await expect(page.getByTestId("scheduled-row")).toContainText("Turn off");
+  await expect(page.getByTestId("scheduled-row")).toContainText("end of sale");
+
+  const toggle = page.getByRole("switch", { name: "Toggle in development" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  const res = await request.post(`/api/v1/flags/${flagKey}/environments/development/schedule`, {
+    headers: auth,
+    data: { runAt: new Date(Date.now() + 1500).toISOString(), enabled: true },
+  });
+  expect(res.status()).toBe(201);
+  await expect(page.getByRole("tab", { name: "Schedule (2)" })).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", "true"); // no reload
+  await expect(page.getByTestId("finished-row")).toContainText("applied");
+  await expect(page.getByTestId("scheduled-row")).toHaveCount(1);
+});

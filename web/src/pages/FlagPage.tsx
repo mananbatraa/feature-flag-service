@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api/client";
 import type { Flag, Variation } from "../api/types";
 import { AuditList } from "../components/AuditList";
+import { ScheduleTab, useFlagSchedule } from "../components/ScheduleTab";
 import { TargetingEditor } from "../components/TargetingEditor";
 import { EnvDot, ErrorBox, Switch } from "../components/ui";
 import { StillInUse, UsageTab } from "../components/UsageTab";
@@ -11,7 +12,7 @@ import { splitList, variationLabel } from "../lib/targeting";
 import { usePollInterval } from "../live";
 import { useEnv } from "../state";
 
-type Tab = "targeting" | "usage" | "variations" | "settings" | "history";
+type Tab = "targeting" | "schedule" | "usage" | "variations" | "settings" | "history";
 
 export function FlagPage() {
   const { key = "" } = useParams();
@@ -19,6 +20,7 @@ export function FlagPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("targeting");
   const poll = usePollInterval();
+  const scheduled = (useFlagSchedule(key).data?.pending ?? []).filter((c) => c.env === env).length;
   const { data: flag, error, isLoading } = useQuery({ queryKey: ["flag", key], queryFn: () => api.flag(key), refetchInterval: poll });
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => api.toggle(key, env, enabled),
@@ -59,13 +61,15 @@ export function FlagPage() {
       </div>
       <ErrorBox error={toggle.error} />
       <div className="tabs" role="tablist">
-        {(["targeting", "usage", "variations", "settings", "history"] as Tab[]).map((t) => (
+        {(["targeting", "schedule", "usage", "variations", "settings", "history"] as Tab[]).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
             {t[0]!.toUpperCase() + t.slice(1)}
+            {t === "schedule" && scheduled > 0 && ` (${scheduled})`}
           </button>
         ))}
       </div>
       {tab === "targeting" && config && <TargetingEditor key={env} flag={flag} env={env} config={config} />}
+      {tab === "schedule" && config && <ScheduleTab key={env} flag={flag} env={env} />}
       {tab === "usage" && <UsageTab flag={flag} env={env} />}
       {tab === "variations" && <VariationsTab flag={flag} />}
       {tab === "settings" && <SettingsTab flag={flag} />}

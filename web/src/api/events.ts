@@ -1,7 +1,7 @@
 /** A change notice from GET /api/v1/events. */
 export interface ChangeNotice {
   env: string;
-  kind: "flag" | "segment" | "apikey" | "resync";
+  kind: "flag" | "segment" | "apikey" | "schedule" | "resync";
   key: string;
   deleted?: boolean;
   envVersion: number;
@@ -115,6 +115,8 @@ export function staleKeys(c: ChangeNotice): unknown[][] {
       return [["segments", c.env], ["audit"]];
     case "apikey":
       return [["keys", c.env], ["audit"]];
+    case "schedule":
+      return [["schedule"], ["audit"]];
     default:
       return [[]]; // resync: everything
   }

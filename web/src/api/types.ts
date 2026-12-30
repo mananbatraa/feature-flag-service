@@ -160,6 +160,28 @@ export interface VariationCount {
   count: number;
 }
 
+export interface ScheduledChange {
+  id: string;
+  flag: string;
+  env: string;
+  runAt: string;
+  /** Absent: the change leaves the flag on or off as it is. */
+  enabled?: boolean;
+  /** Absent: the change keeps the default rule. */
+  fallthrough?: Serve;
+  comment?: string;
+  status: "pending" | "applied" | "failed" | "cancelled";
+  error?: string;
+  createdBy: string;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export interface FlagSchedule {
+  pending: ScheduledChange[];
+  finished: ScheduledChange[];
+}
+
 export type UsageStatus = "active" | "launched" | "inactive" | "new" | "unknown";
 
 export interface FlagUsageSummary {

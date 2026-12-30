@@ -1,4 +1,4 @@
-import type { APIKey, AuditEntry, EnvConfig, Environment, EnvUsage, EvalResult, Flag, FlagUsage, Kind, Prerequisite, Problem, Rule, Segment, SegmentRule, Serve, Target, Variation } from "./types";
+import type { APIKey, AuditEntry, EnvConfig, Environment, EnvUsage, EvalResult, Flag, FlagSchedule, FlagUsage, Kind, Prerequisite, Problem, Rule, ScheduledChange, Segment, SegmentRule, Serve, Target, Variation } from "./types";
 
 const TOKEN_KEY = "ffs.adminToken";
 
@@ -74,6 +74,13 @@ export interface ConfigInput {
   comment?: string;
 }
 
+export interface ScheduleInput {
+  runAt: string;
+  enabled?: boolean;
+  fallthrough?: Serve;
+  comment?: string;
+}
+
 export interface SegmentInput {
   key: string;
   name?: string;
@@ -109,6 +116,11 @@ export const api = {
   toggle: (key: string, env: string, enabled: boolean, comment?: string) =>
     request<EnvConfig>("POST", `/api/v1/flags/${enc(key)}/environments/${enc(env)}/toggle`, { enabled, comment }),
   updateConfig: (key: string, env: string, input: ConfigInput) => request<EnvConfig>("PUT", `/api/v1/flags/${enc(key)}/environments/${enc(env)}`, input),
+
+  flagSchedule: (key: string) => request<FlagSchedule>("GET", `/api/v1/flags/${enc(key)}/schedule`),
+  envSchedule: (env: string) => request<{ items: ScheduledChange[] }>("GET", `/api/v1/environments/${enc(env)}/schedule`).then((r) => r.items),
+  scheduleChange: (key: string, env: string, input: ScheduleInput) => request<ScheduledChange>("POST", `/api/v1/flags/${enc(key)}/environments/${enc(env)}/schedule`, input),
+  cancelScheduled: (key: string, id: string) => request<void>("DELETE", `/api/v1/flags/${enc(key)}/schedule/${enc(id)}`),
 
   envUsage: (env: string, days = 7) => request<EnvUsage>("GET", `/api/v1/environments/${enc(env)}/usage?days=${days}`),
   flagUsage: (key: string, days = 7) => request<FlagUsage>("GET", `/api/v1/flags/${enc(key)}/usage?days=${days}`),

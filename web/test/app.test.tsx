@@ -1,9 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import type { EnvConfig, Flag, FlagUsageSummary } from "../src/api/types";
+import type { EnvConfig, Flag, FlagUsageSummary, ScheduledChange } from "../src/api/types";
 
 const TOKEN = "good-token-0123456789";
 
@@ -44,6 +44,7 @@ function fakeServer() {
     { key: "development", name: "Development", color: "#3b82f6", version: 1, createdAt: "" },
     { key: "production", name: "Production", color: "#ef4444", version: 1, createdAt: "" },
   ];
+  const schedule: ScheduledChange[] = [];
   let liveEvents = false;
   let pushEvent: ((name: string, data: unknown) => void) | null = null;
   let nextPut: { status: number; body: unknown } | null = null;
@@ -107,6 +108,17 @@ function fakeServer() {
       const series = Array.from({ length: days }, (_, i) => ({ start: new Date(Date.UTC(2026, 11, 1 + i)).toISOString(), counts: i === days - 1 ? u.variations : [] }));
       return json(200, { days, interval: "day", environments: { development: { ...u, series }, production: { ...usageOf(""), series } } });
     }
+    if ((m = p.match(/^\/api\/v1\/flags\/([^/]+)\/environments\/([^/]+)\/schedule$/))) {
+      const c: ScheduledChange = { id: `sch_${schedule.length + 1}`, flag: m[1]!, env: m[2]!, status: "pending", createdBy: "alice", createdAt: "", ...body };
+      schedule.push(c);
+      return json(201, c);
+    }
+    if ((m = p.match(/^\/api\/v1\/flags\/([^/]+)\/schedule\/([^/]+)$/)) && method === "DELETE") {
+      schedule.find((c) => c.id === m![2])!.status = "cancelled";
+      return json(204, undefined);
+    }
+    if (p.match(/^\/api\/v1\/flags\/[^/]+\/schedule$/)) return json(200, { pending: schedule.filter((c) => c.status === "pending"), finished: schedule.filter((c) => c.status !== "pending") });
+    if ((m = p.match(/^\/api\/v1\/environments\/([^/]+)\/schedule$/))) return json(200, { items: schedule.filter((c) => c.status === "pending" && c.env === m![1]) });
     if (p.match(/\/segments$/)) return json(200, { items: [{ key: "beta", name: "Beta", included: [], excluded: [], rules: [], salt: "", version: 1, env: "development", createdAt: "", updatedAt: "" }] });
     if (p.match(/\/keys$/) && method === "POST") return json(201, { id: "key_1", env: "development", name: body.name, prefix: "ffsdk_abcdef", createdAt: new Date().toISOString(), secret: "ffsdk_abcdef_SECRET" });
     if (p.match(/\/keys$/)) return json(200, { items: [] });
@@ -116,6 +128,7 @@ function fakeServer() {
   return {
     flags,
     usage,
+    schedule,
     envs,
     calls,
     fetchMock,
@@ -209,6 +222,59 @@ describe("dashboard", () => {
       rules: [{ clauses: [{ attribute: "email", op: "endsWith", values: ["@example.com"] }], serve: { variation: 0 } }],
       fallthrough: { rollout: { variations: [{ variation: 0, weight: 10000 }, { variation: 1, weight: 90000 }] } },
     });
+  });
+
+  it("schedules a rollout step, lists it, and cancels it", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const user = userEvent.setup();
+    renderApp("/flags/new-checkout");
+    await user.click(await screen.findByRole("tab", { name: "Schedule" }));
+    expect(await screen.findByText("Nothing is scheduled in development.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Run at"), { target: { value: "2099-03-01T09:30" } });
+    await user.selectOptions(screen.getByLabelText("Scheduled state"), "keep");
+    await user.click(screen.getByRole("button", { name: "Schedule change" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("choose something to change");
+
+    await user.click(screen.getByLabelText("Also change the default rule"));
+    await user.selectOptions(screen.getByLabelText("Scheduled default rule: serve"), "rollout");
+    await user.clear(screen.getByLabelText("Scheduled default rule: percent for On"));
+    await user.type(screen.getByLabelText("Scheduled default rule: percent for On"), "10");
+    await user.click(screen.getByRole("button", { name: "Schedule change" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("add up to 60%"));
+    expect(srv.schedule).toHaveLength(0);
+    await user.clear(screen.getByLabelText("Scheduled default rule: percent for Off"));
+    await user.type(screen.getByLabelText("Scheduled default rule: percent for Off"), "90");
+    await user.selectOptions(screen.getByLabelText("Scheduled state"), "on");
+    await user.type(screen.getByLabelText("Schedule comment"), "step 1");
+    await user.click(screen.getByRole("button", { name: "Schedule change" }));
+
+    const row = await screen.findByTestId("scheduled-row");
+    expect(row).toHaveTextContent("Turn on, default rule: 10% On / 90% Off");
+    expect(row).toHaveTextContent("step 1");
+    expect(srv.calls.find((c) => c.method === "POST")).toEqual({
+      method: "POST",
+      path: "/api/v1/flags/new-checkout/environments/development/schedule",
+      body: {
+        runAt: new Date(2099, 2, 1, 9, 30).toISOString(), // entered in local time
+        enabled: true,
+        fallthrough: { rollout: { variations: [{ variation: 0, weight: 10000 }, { variation: 1, weight: 90000 }] } },
+        comment: "step 1",
+      },
+    });
+    expect(await screen.findByRole("tab", { name: "Schedule (1)" })).toBeInTheDocument();
+
+    await user.click(within(row).getByRole("button", { name: /^Cancel/ }));
+    expect(await screen.findByTestId("finished-row")).toHaveTextContent("cancelled");
+    expect(screen.queryByTestId("scheduled-row")).not.toBeInTheDocument();
+  });
+
+  it("shows each flag's next scheduled change in the list", async () => {
+    localStorage.setItem("ffs.adminToken", TOKEN);
+    const later = (h: number) => new Date(Date.now() + h * 3600_000 + 60_000).toISOString();
+    const base = { flag: "new-checkout", env: "development", status: "pending" as const, createdBy: "alice", createdAt: "" };
+    srv.schedule.push({ ...base, id: "a", runAt: later(3), enabled: true }, { ...base, id: "b", runAt: later(9), enabled: false });
+    renderApp();
+    expect(await screen.findByTestId("next-change")).toHaveTextContent("Turn on in 3h");
   });
 
   it("blocks invalid percentages before sending, and shows server validation and conflicts", async () => {
