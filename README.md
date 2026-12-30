@@ -9,6 +9,7 @@ A self-hosted feature flag platform: a Go + Postgres backend, Go and TypeScript 
 - **Percentage rollouts** at 0.001% granularity that are deterministic and sticky: the same context always lands in the same bucket, and raising a rollout from 10% to 25% keeps the original 10%.
 - **Segments**: reusable groups (included keys, excluded keys, attribute rules, optional percentage).
 - **Live SDKs**: the server streams a full ruleset and then per-flag patches; SDKs evaluate in-process (about 170 ns per call in Go) and keep working from the last ruleset if the server is unreachable.
+- **Scheduled changes**: turn a flag on or off, or move its rollout, at a set time. Queue several to run a progressive rollout (10% on Monday, 50% on Wednesday, everyone on Friday). Each change is applied exactly once, whichever replica gets to it.
 - **Usage insights**: SDKs report how often each flag was evaluated and what it served (counts only, never user data), so the dashboard can chart it and point out flags that are safe to remove: no longer evaluated, or serving everyone the same value.
 - **Audit log**: who changed what, when, with an optional comment and the full before/after state.
 - **Safety**: optimistic concurrency (a stale edit gets `409`, never a silent overwrite), strict validation with field-level errors, prerequisite cycle detection, and refusal to delete segments or flags that are still referenced.
@@ -16,13 +17,15 @@ A self-hosted feature flag platform: a Go + Postgres backend, Go and TypeScript 
 
 ## Dashboard
 
-React + TypeScript (Vite) app served by the server itself: a sortable flag list with per-environment toggles, a targeting editor (prerequisites, individual targets, ordered and duplicable rules, percentage rollouts with a live split bar, `Ctrl/⌘+S` to save, a warning before a reload discards edits), segments, SDK keys (secret shown once), an audit log with a before/after diff of every change, a usage chart per flag with a "Removal candidates" filter on the list (and a warning before you archive a flag that code still asks for), and a debugger that evaluates every flag for a JSON context and explains why. It updates **live**: an admin event stream (`GET /api/v1/events`) tells every open dashboard what changed, so a teammate's toggle appears within milliseconds (the editor warns you if someone saves a flag you are editing), falling back to polling if the stream is unavailable.
+React + TypeScript (Vite) app served by the server itself: a sortable flag list with per-environment toggles, a targeting editor (prerequisites, individual targets, ordered and duplicable rules, percentage rollouts with a live split bar, `Ctrl/⌘+S` to save, a warning before a reload discards edits), a schedule per flag (with the next change shown on the list), segments, SDK keys (secret shown once), an audit log with a before/after diff of every change, a usage chart per flag with a "Removal candidates" filter on the list (and a warning before you archive a flag that code still asks for), and a debugger that evaluates every flag for a JSON context and explains why. It updates **live**: an admin event stream (`GET /api/v1/events`) tells every open dashboard what changed, so a teammate's toggle appears within milliseconds (the editor warns you if someone saves a flag you are editing), falling back to polling if the stream is unavailable.
 
 | Flags | Targeting editor |
 | --- | --- |
 | ![Flag list](docs/flags.png) | ![Targeting editor](docs/targeting.png) |
 | **Usage** (demo data) | **Audit diff** |
 | ![Usage chart](docs/usage.png) | ![Audit diff](docs/history.png) |
+| **Scheduled rollout** | |
+| ![Schedule tab](docs/schedule.png) | |
 
 ```bash
 cd web && npm ci && npm run dev   # proxies /api to localhost:8080
@@ -42,15 +45,17 @@ flowchart LR
     API[HTTP API<br/>admin + SDK + /metrics]
     SVC[Service layer<br/>validation, versions, audit]
     USE[Usage recorder<br/>sums reports in memory]
+    SCH[Scheduler<br/>applies due changes]
     HUB[Stream hub<br/>per-env ruleset cache<br/>SSE fan-out]
   end
 
-  PG[(Postgres<br/>flags, configs, segments,<br/>api_keys, audit_log,<br/>flag_usage)]
+  PG[(Postgres<br/>flags, configs, segments,<br/>api_keys, audit_log,<br/>flag_usage,<br/>scheduled_changes)]
 
   DASH -- "Bearer admin token" --> API
   GOAPP -- "GET /sdk/v1/stream (SSE)" --> API
   WEBAPP -- "GET /sdk/v1/stream (SSE)" --> API
   API --> SVC --> PG
+  SCH -- "every second" --> SVC
   PG -- "LISTEN/NOTIFY<br/>(sent inside the write tx)" --> HUB
   HUB --> API
   GOAPP & WEBAPP -. "POST /sdk/v1/usage<br/>counts, once a minute" .-> API
@@ -86,6 +91,7 @@ sequenceDiagram
 | `internal/store/` | `Store` interface with Postgres (pgx, embedded migrations, LISTEN/NOTIFY) and in-memory implementations; `storetest/` is the contract suite both pass. |
 | `internal/service/` | Domain operations: versions, validation, references, audit, change notifications. |
 | `internal/stream/` | Per-environment ruleset cache and SSE fan-out. |
+| `internal/scheduler/` | The loop that runs due scheduled changes. |
 | `internal/usage/` | Buffers reported evaluation counts and flushes them as hourly rollups; retention. |
 | `internal/api/` | HTTP handlers, auth, CORS, metrics middleware, static dashboard hosting. |
 | `sdk/go/ffclient/` | Go SDK. |
@@ -130,6 +136,7 @@ FFS_ADMIN_TOKENS=me:dev-admin-token-change-me FFS_SEED_DEMO=true go run ./cmd/ff
 | `FFS_SHUTDOWN_TIMEOUT` | `10s` | Graceful shutdown limit. |
 | `FFS_SDK_RATE_LIMIT` | `50` | Requests per second per SDK key on `/sdk/v1/*` (token bucket; `0` disables). Over the limit: `429` with `Retry-After`, which both SDKs respect. |
 | `FFS_SDK_RATE_BURST` | `100` | Bucket size: how many requests a key may make at once (e.g. a fleet reconnecting after a deploy). Usage reports have a separate bucket of the same size. |
+| `FFS_SCHEDULE_INTERVAL` | `1s` | How often each replica looks for scheduled changes that are due, so also how late one may be. |
 | `FFS_USAGE_FLUSH_INTERVAL` | `10s` | How often buffered usage counts are written to the database. |
 | `FFS_USAGE_RETENTION` | `2160h` | How long hourly usage is kept (at least 744h). The newest hour of every flag is kept forever, so "last evaluated" survives. |
 
@@ -200,13 +207,16 @@ Admin endpoints take `Authorization: Bearer <admin token>`; SDK endpoints take t
 | `POST /api/v1/flags/{key}/archive`, `/restore` | Archive or restore |
 | `PUT /api/v1/flags/{key}/environments/{env}` | Replace targeting; body includes the `version` you read (`409 stale` otherwise) |
 | `POST /api/v1/flags/{key}/environments/{env}/toggle` | Turn on/off without touching targeting |
+| `POST /api/v1/flags/{key}/environments/{env}/schedule` | Schedule a change: `{"runAt": "2027-01-04T09:00:00Z", "enabled": true, "fallthrough": {...}, "comment": "10%"}`, with `enabled`, `fallthrough` or both |
+| `GET /api/v1/flags/{key}/schedule`, `DELETE .../{id}` | Pending changes in running order and the latest finished ones / cancel a pending one |
+| `GET /api/v1/environments/{env}/schedule` | Everything pending in an environment |
 | `GET/POST /api/v1/environments/{env}/segments`, `GET/PUT/DELETE .../{key}` | Segments |
 | `GET/POST /api/v1/environments/{env}/keys`, `DELETE .../{id}` | SDK keys (revoking closes open streams) |
 | `POST /api/v1/environments/{env}/evaluate` | Debug: evaluate flags for a context with reasons |
 | `GET /api/v1/environments/{env}/usage?days=7` | Evaluations, last evaluation and status of every flag (`active`, `launched`, `inactive`, `new`, `unknown`) |
 | `GET /api/v1/flags/{key}/usage?days=7` | One flag in every environment, with a series per hour (`days=1`) or per UTC day (up to 30) |
 | `GET /api/v1/audit?resourceType=&resourceKey=&env=&actor=&before=&limit=` | Audit log, newest first, cursor paging |
-| `GET /api/v1/events` | SSE for dashboards: `ready`, then a `change` (`{env, kind, key, envVersion}`) for every committed flag, segment or key change in any environment |
+| `GET /api/v1/events` | SSE for dashboards: `ready`, then a `change` (`{env, kind, key, envVersion}`) for every committed flag, segment, key or schedule change in any environment |
 | `GET /sdk/v1/ruleset` | Full ruleset (`ETag`/`If-None-Match` supported) |
 | `GET /sdk/v1/stream` | SSE: `put`, then `patch` / `delete`, heartbeats every 15s |
 | `POST /sdk/v1/evaluate` | Server-side evaluation for thin clients |
@@ -236,6 +246,10 @@ Validation errors come back as `422` with field paths, for example `{"field": "r
 **Usage is counted in the SDK and rolled up twice.** Evaluation is local, so the server cannot see it, and an event per evaluation would cost more than the evaluation. The SDK keeps one counter per flag and variation (a map lookup and an atomic add) and the server sums the reports of all clients in memory before writing hourly rows, so database writes grow with the number of flags in use, not with traffic or clients. The price is precision at the edges: a server crash loses up to one flush interval, and a report whose response is lost is sent again and counted twice. That is the right way round for this job, because over-counting never makes a flag that is in use look unused.
 
 **A flag is only called removable on evidence.** `inactive` requires that the environment's SDKs have been reporting for the whole window; before that the status is `unknown`, not a false alarm. `launched` requires both that every evaluation served one variation and that the targeting, unchanged for the whole window, can serve no other (a 99.999% rollout does not qualify). Prerequisites of other flags and flags tagged `permanent` are never suggested. Archived flags are still counted: they show which code would notice a delete.
+
+**A scheduled change is a small edit, not a saved copy of the targeting.** It holds only what it sets (on/off, the default rule) and is applied to the targeting as it is at that moment, so a rule added between scheduling and running is not undone. It is validated twice, when scheduled and when it runs; one that no longer applies (the flag was archived) is marked `failed` with the reason instead of being retried forever.
+
+**Every replica runs the scheduler, and there is no leader.** The transaction that edits the flag also moves the change from `pending` to `applied`, under the lock that already serialises writers of an environment. Whichever replica gets there second finds nothing pending, and a crash halfway leaves the change pending, so it is neither lost nor made twice. Changes that came due while every server was down run at the next start, in order. If one cannot be stored, later changes to the same flag and environment wait for it, because a late retry would otherwise undo them.
 
 **Strict input.** The admin API rejects unknown JSON fields (`"clauses"` misspelled must not silently disable a rule), validates every operator's values (regexes compile, semvers parse, weights sum to 100%), checks that prerequisites and segments exist, and refuses edits that would create prerequisite cycles.
 
@@ -279,13 +293,14 @@ cd web && npm ci && npm test && npm run build && (cd .. && go build -o bin/ffser
 
 - `eval`: shared vectors, distribution and stickiness of rollouts, salt independence, semver precedence, validation field paths, and a fuzz test (arbitrary flag, segment and context JSON must never panic or return an out-of-range variation).
 - `internal/store/storetest`: one contract suite (CRUD, conflicts, optimistic versions, cascades, audit paging, rollback, ordered change feed) run against both stores.
-- `internal/service`: domain rules against both stores (concurrency, references, cycles, audit, key revocation, change publication).
+- `internal/service`: domain rules against both stores (concurrency, references, cycles, audit, key revocation, change publication), and scheduled changes: four servers racing over 20 due changes make each one once and in order, a lost connection never reorders them, a failed one leaves nothing behind.
 - `internal/api`: HTTP end to end, including SSE `put`/`patch`/`delete`, key revocation closing streams, the admin event stream, per-key rate limiting (`429` + `Retry-After`), request IDs, ETags, CORS and metrics.
 - `internal/usage`: hourly rollup, unknown flags, no counts lost or doubled while the store is down (concurrent, exact), final flush, retention.
+- `internal/scheduler`: runs at once on start, survives errors, stops with its context.
 - `internal/ratelimit`: token-bucket refill and burst, per-key isolation, idle-bucket sweeping, and an exact-count concurrency test.
 - `sdk/go`, `sdk/ts`: live updates, reconnects, idle-stream watchdog, stale-patch rejection, typed variations, bootstrap/cache, the Go cache file surviving a server outage (and ignoring caches for other keys or corrupt ones), `Retry-After`, the React hooks re-rendering on live patches, usage reports (exact counts across concurrent evaluations, retries, a close during a report), and a live-server parity test.
-- `web`: vitest + Testing Library against a fake API (login, toggles, flag creation, column sorting, rule duplication and keyboard save, exact PUT bodies, client-side and server validation, stale-edit conflicts), and Playwright end-to-end tests against the real server: a targeting change made in the dashboard reaches a live TypeScript SDK client in milliseconds and shows up in the audit diff; two tabs editing the same flag get a warning and a conflict instead of a silent overwrite; a toggle in one browser appears in another in under 3 seconds without a reload (live events, not polling); creating an environment; duplicating a rule and saving with the keyboard persists both rules; evaluations made by an SDK client appear on the usage tab.
-- CI also builds the Docker image and runs `scripts/compose-smoke.sh`: a toggle made on replica 1 must reach an SSE client on replica 2.
+- `web`: vitest + Testing Library against a fake API (login, toggles, flag creation, column sorting, rule duplication and keyboard save, exact PUT bodies, client-side and server validation, stale-edit conflicts), and Playwright end-to-end tests against the real server: a targeting change made in the dashboard reaches a live TypeScript SDK client in milliseconds and shows up in the audit diff; two tabs editing the same flag get a warning and a conflict instead of a silent overwrite; a toggle in one browser appears in another in under 3 seconds without a reload (live events, not polling); creating an environment; duplicating a rule and saving with the keyboard persists both rules; evaluations made by an SDK client appear on the usage tab; a scheduled change is applied on time and shown without a reload.
+- CI also builds the Docker image and runs `scripts/compose-smoke.sh`: a toggle made on replica 1 must reach an SSE client on replica 2, and a scheduled change must be applied exactly once.
 
 ## Roadmap
 

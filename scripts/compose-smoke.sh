@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for docker compose: a flag toggled through replica 1 must reach
-# an SSE stream connected to replica 2 (Postgres LISTEN/NOTIFY fan-out).
+# an SSE stream connected to replica 2 (Postgres LISTEN/NOTIFY fan-out), and a
+# scheduled change must be applied once although both replicas watch the clock.
 set -euo pipefail
 TOKEN=${TOKEN:-dev-admin-token-change-me}
 A=http://localhost:8080
@@ -33,11 +34,19 @@ CURL_PID=$!
 sleep 1
 curl -fsS "${auth[@]}" -X POST "$A/api/v1/flags/$flag/environments/development/toggle" -d '{"enabled":true}' >/dev/null
 
-for i in $(seq 1 50); do
-  if grep -q "\"key\":\"$flag\".*\"enabled\":true" "$out"; then
-    echo "OK: toggle on server1 reached an SSE client on server2"
-    exit 0
-  fi
-  sleep 0.1
-done
-echo "FAIL: patch never arrived on server2"; cat "$out"; exit 1
+wait_for() { # pattern, what
+  for _ in $(seq 1 100); do
+    grep -q "$1" "$out" && { echo "OK: $2"; return; }
+    sleep 0.1
+  done
+  echo "FAIL: $2"; cat "$out"; exit 1
+}
+wait_for "\"key\":\"$flag\".*\"enabled\":true" "toggle on server1 reached an SSE client on server2"
+
+run_at=$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) + d.timedelta(seconds=2)).isoformat())')
+curl -fsS "${auth[@]}" -X POST "$A/api/v1/flags/$flag/environments/development/schedule" -d "{\"runAt\":\"$run_at\",\"fallthrough\":{\"variation\":1}}" >/dev/null
+wait_for "\"key\":\"$flag\".*\"fallthrough\":{\"variation\":1}" "scheduled change reached an SSE client on server2"
+sleep 2 # time for the other replica to look at it too
+applied=$(curl -fsS "${auth[@]}" "$B/api/v1/audit?resourceKey=$flag" | grep -o '"flag.scheduled_change"' | wc -l)
+[[ $applied == 1 ]] || { echo "FAIL: scheduled change applied $applied times"; exit 1; }
+echo "OK: applied exactly once"

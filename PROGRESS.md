@@ -19,9 +19,16 @@ Test status (run 3 end): Go all packages pass with `-race` (in-memory; Postgres 
 - SDKs: `sdk/go/ffclient/usage.go`, `sdk/ts/src/usage.ts`. A report in flight is never cancelled by close, because it would be sent again and counted twice.
 - Dashboard: Evaluations column and "Removal candidates" filter, Usage tab (stacked columns + table), "code still asks for this flag" warning. Variation colors now come from `variationColor` in `web/src/lib/usage.ts` everywhere.
 
+## Improvement, Dec 30: scheduled changes
+
+- `scheduled_changes` table (migration 0003); `internal/service/schedule.go` (create, cancel, list, `RunDueChanges`); `internal/scheduler` polls it on every replica (`FFS_SCHEDULE_INTERVAL`).
+- A change sets `enabled`, `fallthrough` or both on top of the targeting at run time. Claiming it and editing the flag share one transaction. Validation errors mark it `failed`; other errors leave it pending and hold back later changes to the same flag and environment.
+- `ChangeSchedule` notices go to dashboards only (the hub ignores them for SDK streams). A flag with a pending change is never a removal candidate.
+- Dashboard: Schedule tab, next change on the flag list, audit labels. `docs/schedule.png`.
+
 ## Possible follow-ups
 
-1. Scheduled changes (turn a flag on at a time) and approval workflow for production.
+1. Approval workflow for production; scheduling rule or target changes, not only on/off and the default rule.
 2. Keyboard reordering of rules (Alt+↑/↓) and an undo for deleted rules.
 3. Find a removal candidate's references in code (a CLI that greps a repository for flag keys).
 
