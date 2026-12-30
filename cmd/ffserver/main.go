@@ -14,6 +14,7 @@ import (
 	"github.com/mananbatraa/feature-flag-service/internal/api"
 	"github.com/mananbatraa/feature-flag-service/internal/config"
 	"github.com/mananbatraa/feature-flag-service/internal/metrics"
+	"github.com/mananbatraa/feature-flag-service/internal/scheduler"
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
@@ -86,6 +87,15 @@ func run() error {
 	// Deferred so that it runs after the HTTP server has drained: the last
 	// flush then includes reports accepted during shutdown.
 	defer func() { stopRec(); <-recDone }()
+
+	// Every replica runs a scheduler; each change is applied by exactly one.
+	schedDone := make(chan struct{})
+	go func() {
+		scheduler.New(svc, log, cfg.ScheduleInterval, m.ScheduledChanges).Run(ctx)
+		close(schedDone)
+	}()
+	// Before the store closes (deferred above), let a change in flight end.
+	defer func() { stop(); <-schedDone }()
 
 	srv := &http.Server{
 		Addr: cfg.Addr,

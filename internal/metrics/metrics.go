@@ -29,6 +29,7 @@ type Metrics struct {
 	usageEvals    *prometheus.CounterVec
 	usageDropped  *prometheus.CounterVec
 	usageFlushes  *prometheus.CounterVec
+	scheduled     *prometheus.CounterVec
 }
 
 // New registers all collectors.
@@ -73,9 +74,12 @@ func New() *Metrics {
 		usageFlushes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "ffs_usage_flushes_total", Help: "Writes of buffered usage counts to the store, by result (ok, error).",
 		}, []string{"result"}),
+		scheduled: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "ffs_scheduled_changes_total", Help: "Scheduled flag changes run by this server, by result (applied, failed).",
+		}, []string{"result"}),
 	}
 	r.MustRegister(m.requests, m.latency, m.streams, m.RateLimited, m.AdminWatchers, m.events, m.dropped, m.Evaluations, m.ConfigChanges,
-		m.usageEvals, m.usageDropped, m.usageFlushes,
+		m.usageEvals, m.usageDropped, m.usageFlushes, m.scheduled,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }
@@ -102,6 +106,12 @@ func (m *Metrics) UsageMetrics() usage.Metrics {
 			m.usageFlushes.WithLabelValues(result).Inc()
 		},
 	}
+}
+
+// ScheduledChanges counts scheduled changes this server ran.
+func (m *Metrics) ScheduledChanges(applied, failed int) {
+	m.scheduled.WithLabelValues("applied").Add(float64(applied))
+	m.scheduled.WithLabelValues("failed").Add(float64(failed))
 }
 
 // Handler serves /metrics.

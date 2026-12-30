@@ -31,6 +31,9 @@ type Config struct {
 	// store; UsageRetention is how long hourly usage is kept.
 	UsageFlushInterval time.Duration
 	UsageRetention     time.Duration
+	// ScheduleInterval is how often the server looks for scheduled flag
+	// changes that are due.
+	ScheduleInterval time.Duration
 }
 
 // MinUsageRetention leaves room for the longest usage report (30 days).
@@ -71,6 +74,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"FFS_SSE_HEARTBEAT", "15s", &c.SSEHeartbeat},
 		{"FFS_SHUTDOWN_TIMEOUT", "10s", &c.ShutdownTimeout},
 		{"FFS_USAGE_FLUSH_INTERVAL", "10s", &c.UsageFlushInterval},
+		{"FFS_SCHEDULE_INTERVAL", "1s", &c.ScheduleInterval},
 		{"FFS_USAGE_RETENTION", "2160h", &c.UsageRetention},
 	} {
 		d, err := time.ParseDuration(get(v.name, v.def))

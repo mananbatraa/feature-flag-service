@@ -23,6 +23,9 @@ func TestDefaults(t *testing.T) {
 	if c.AdminTokens["0123456789abcdef"] != "alice" {
 		t.Fatal(c.AdminTokens)
 	}
+	if c.ScheduleInterval != time.Second {
+		t.Fatalf("schedule interval default: %v", c.ScheduleInterval)
+	}
 	if c.SDKRateLimit != 50 || c.SDKRateBurst != 100 {
 		t.Fatalf("rate limit defaults: %v/%d", c.SDKRateLimit, c.SDKRateBurst)
 	}
@@ -64,6 +67,7 @@ func TestErrors(t *testing.T) {
 		"dup token":      {"FFS_ADMIN_TOKENS": "a:0123456789abcdef,b:0123456789abcdef"},
 		"bad duration":   {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SSE_HEARTBEAT": "soon"},
 		"bad flush":      {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_USAGE_FLUSH_INTERVAL": "0s"},
+		"bad schedule":   {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SCHEDULE_INTERVAL": "-1s"},
 		"low retention":  {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_USAGE_RETENTION": "24h"},
 		"bad buffer":     {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SSE_BUFFER": "-1"},
 		"bad bool":       {"FFS_ADMIN_TOKENS": "a:0123456789abcdef", "FFS_SEED_DEMO": "maybe"},

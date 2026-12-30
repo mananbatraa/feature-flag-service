@@ -153,6 +153,48 @@ type UsageTotal struct {
 	LastAt    time.Time
 }
 
+// ScheduleStatus is where a scheduled change is in its life.
+type ScheduleStatus string
+
+// Schedule statuses. Only a pending change can move to another one.
+const (
+	SchedulePending   ScheduleStatus = "pending"
+	ScheduleApplied   ScheduleStatus = "applied"
+	ScheduleFailed    ScheduleStatus = "failed"
+	ScheduleCancelled ScheduleStatus = "cancelled"
+)
+
+// ScheduledChange is an edit to a flag's targeting in one environment that
+// the server makes at RunAt. A nil Enabled or Fallthrough leaves that part of
+// the targeting as it is at that moment.
+type ScheduledChange struct {
+	ID          string         `json:"id"`
+	Flag        string         `json:"flag"`
+	Env         string         `json:"env"`
+	RunAt       time.Time      `json:"runAt"`
+	Enabled     *bool          `json:"enabled,omitempty"`
+	Fallthrough *eval.Serve    `json:"fallthrough,omitempty"`
+	Comment     string         `json:"comment,omitempty"`
+	Status      ScheduleStatus `json:"status"`
+	// Error says why a failed change was not applied.
+	Error      string     `json:"error,omitempty"`
+	CreatedBy  string     `json:"createdBy"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+}
+
+// ScheduleFilter narrows ListScheduledChanges. Zero fields match everything.
+type ScheduleFilter struct {
+	Flag string
+	Env  string
+	// Finished selects changes that are no longer pending, latest first.
+	// Otherwise pending ones are returned in the order they must run.
+	Finished bool
+	// DueBy, if set, selects changes with RunAt at or before it.
+	DueBy time.Time
+	Limit int // 0: no limit
+}
+
 // ChangeKind says what a Change is about.
 type ChangeKind string
 
@@ -161,6 +203,10 @@ const (
 	ChangeFlag    ChangeKind = "flag"
 	ChangeSegment ChangeKind = "segment"
 	ChangeAPIKey  ChangeKind = "apikey"
+	// ChangeSchedule: the scheduled changes of flag Key were added to,
+	// cancelled or run. It concerns dashboards only; the edit a scheduled
+	// change makes is published as a ChangeFlag.
+	ChangeSchedule ChangeKind = "schedule"
 	// ChangeResync is delivered by Listen after the change feed reconnects:
 	// notifications may have been missed, so consumers reload everything.
 	ChangeResync ChangeKind = "resync"
@@ -215,6 +261,16 @@ type Tx interface {
 
 	InsertAudit(ctx context.Context, e AuditEntry) error
 	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
+
+	// InsertScheduledChange returns ErrNotFound if the flag or environment
+	// does not exist. Deleting a flag deletes its scheduled changes.
+	InsertScheduledChange(ctx context.Context, c ScheduledChange) error
+	GetScheduledChange(ctx context.Context, id string) (ScheduledChange, error)
+	ListScheduledChanges(ctx context.Context, f ScheduleFilter) ([]ScheduledChange, error)
+	// FinishScheduledChange moves a pending change to its final status, or
+	// returns ErrStale if it is no longer pending. Of several transactions
+	// finishing the same change, exactly one succeeds.
+	FinishScheduledChange(ctx context.Context, id string, status ScheduleStatus, errMsg string, at time.Time) error
 
 	// AddUsage adds counts to the hourly rollup. Rows for flags or
 	// environments that do not exist are ignored.

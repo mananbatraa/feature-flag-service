@@ -32,6 +32,7 @@ type memState struct {
 	audit    []AuditEntry
 	auditSeq int64
 	usage    map[usageKey]UsageRow
+	sched    map[string]ScheduledChange
 }
 
 type usageKey struct {
@@ -50,6 +51,7 @@ func NewMemory() *Memory {
 			segments: map[[2]string]Segment{},
 			keys:     map[string]APIKey{},
 			usage:    map[usageKey]UsageRow{},
+			sched:    map[string]ScheduledChange{},
 		},
 		listeners: map[int]func(Change){},
 	}
@@ -65,6 +67,7 @@ func (s *memState) clone() *memState {
 		audit:    slices.Clone(s.audit),
 		auditSeq: s.auditSeq,
 		usage:    maps.Clone(s.usage),
+		sched:    maps.Clone(s.sched),
 	}
 }
 
@@ -216,6 +219,11 @@ func (t *memTx) DeleteFlag(_ context.Context, key string) error {
 	for k := range t.st.usage {
 		if k.flag == key {
 			delete(t.st.usage, k)
+		}
+	}
+	for id, c := range t.st.sched {
+		if c.Flag == key {
+			delete(t.st.sched, id)
 		}
 	}
 	return nil
@@ -398,6 +406,60 @@ func (t *memTx) ListAudit(_ context.Context, f AuditFilter) ([]AuditEntry, error
 
 func (t *memTx) Publish(_ context.Context, c Change) error {
 	t.changes = append(t.changes, c)
+	return nil
+}
+
+func (t *memTx) InsertScheduledChange(_ context.Context, c ScheduledChange) error {
+	_, okEnv := t.st.envs[c.Env]
+	_, okFlag := t.st.flags[c.Flag]
+	if !okEnv || !okFlag {
+		return ErrNotFound
+	}
+	if _, ok := t.st.sched[c.ID]; ok {
+		return ErrConflict
+	}
+	t.st.sched[c.ID] = deep(c)
+	return nil
+}
+
+func (t *memTx) GetScheduledChange(_ context.Context, id string) (ScheduledChange, error) {
+	c, ok := t.st.sched[id]
+	if !ok {
+		return ScheduledChange{}, ErrNotFound
+	}
+	return deep(c), nil
+}
+
+func (t *memTx) ListScheduledChanges(_ context.Context, f ScheduleFilter) ([]ScheduledChange, error) {
+	out := []ScheduledChange{}
+	for _, c := range t.st.sched {
+		if (c.Status != SchedulePending) != f.Finished ||
+			(f.Flag != "" && c.Flag != f.Flag) ||
+			(f.Env != "" && c.Env != f.Env) ||
+			(!f.DueBy.IsZero() && c.RunAt.After(f.DueBy)) {
+			continue
+		}
+		out = append(out, deep(c))
+	}
+	slices.SortFunc(out, func(a, b ScheduledChange) int {
+		if f.Finished {
+			return cmp.Or(b.FinishedAt.Compare(*a.FinishedAt), cmp.Compare(b.ID, a.ID))
+		}
+		return cmp.Or(a.RunAt.Compare(b.RunAt), a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+func (t *memTx) FinishScheduledChange(_ context.Context, id string, status ScheduleStatus, errMsg string, at time.Time) error {
+	c, ok := t.st.sched[id]
+	if !ok || c.Status != SchedulePending {
+		return ErrStale
+	}
+	c.Status, c.Error, c.FinishedAt = status, errMsg, &at
+	t.st.sched[id] = c
 	return nil
 }
 

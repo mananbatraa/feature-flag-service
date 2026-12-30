@@ -124,8 +124,9 @@ func constantVariation(c store.EnvConfig) (int, bool) {
 
 // summarize derives a flag's status in one environment. isPrereq means
 // another flag there depends on it: SDKs do not report those evaluations, and
-// removing the flag would break the dependent.
-func summarize(f store.FlagMeta, c store.EnvConfig, totals []store.UsageTotal, since time.Time, reportingSince *time.Time, isPrereq bool) FlagUsageSummary {
+// removing the flag would break the dependent. isScheduled means a change to
+// it is pending, so what it serves is about to be decided again.
+func summarize(f store.FlagMeta, c store.EnvConfig, totals []store.UsageTotal, since time.Time, reportingSince *time.Time, isPrereq, isScheduled bool) FlagUsageSummary {
 	s := FlagUsageSummary{Flag: f.Key, Variations: []VariationCount{}}
 	served := []int{}
 	for _, t := range totals {
@@ -141,7 +142,7 @@ func summarize(f store.FlagMeta, c store.EnvConfig, totals []store.UsageTotal, s
 	}
 	permanent := slices.Contains(f.Tags, PermanentTag)
 	switch {
-	case permanent || isPrereq:
+	case permanent || isPrereq || isScheduled:
 		s.Status = UsageActive
 	case s.Total > 0:
 		s.Status = UsageActive
@@ -162,12 +163,13 @@ func summarize(f store.FlagMeta, c store.EnvConfig, totals []store.UsageTotal, s
 type envUsage struct {
 	configs        map[string]store.EnvConfig
 	prereqs        map[string]bool
+	scheduled      map[string]bool
 	totals         map[string][]store.UsageTotal
 	reportingSince *time.Time
 }
 
 func loadEnvUsage(ctx context.Context, tx store.Tx, env string, archived map[string]bool, since time.Time) (envUsage, error) {
-	u := envUsage{prereqs: map[string]bool{}, totals: map[string][]store.UsageTotal{}}
+	u := envUsage{prereqs: map[string]bool{}, scheduled: map[string]bool{}, totals: map[string][]store.UsageTotal{}}
 	var err error
 	if u.configs, err = tx.ConfigsByEnv(ctx, env); err != nil {
 		return u, err
@@ -179,6 +181,13 @@ func loadEnvUsage(ctx context.Context, tx store.Tx, env string, archived map[str
 		for _, p := range c.Prerequisites {
 			u.prereqs[p.Key] = true
 		}
+	}
+	pending, err := tx.ListScheduledChanges(ctx, store.ScheduleFilter{Env: env})
+	if err != nil {
+		return u, err
+	}
+	for _, c := range pending {
+		u.scheduled[c.Flag] = true
 	}
 	totals, err := tx.UsageTotals(ctx, env, "", since)
 	if err != nil {
@@ -230,7 +239,7 @@ func (s *Service) EnvUsage(ctx context.Context, env string, days int) (EnvUsageR
 		}
 		out.ReportingSince = u.reportingSince
 		for _, f := range flags {
-			out.Items = append(out.Items, summarize(f, u.configs[f.Key], u.totals[f.Key], since, u.reportingSince, u.prereqs[f.Key]))
+			out.Items = append(out.Items, summarize(f, u.configs[f.Key], u.totals[f.Key], since, u.reportingSince, u.prereqs[f.Key], u.scheduled[f.Key]))
 		}
 		return nil
 	})
@@ -268,7 +277,7 @@ func (s *Service) FlagUsage(ctx context.Context, key string, days int) (FlagUsag
 				series[i] = UsageBucket{Start: since.Add(time.Duration(i) * step), Counts: []VariationCount{}}
 			}
 			out.Environments[e.Key] = FlagEnvUsage{
-				FlagUsageSummary: summarize(f, u.configs[key], u.totals[key], since, u.reportingSince, u.prereqs[key]),
+				FlagUsageSummary: summarize(f, u.configs[key], u.totals[key], since, u.reportingSince, u.prereqs[key], u.scheduled[key]),
 				Series:           series,
 			}
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/mananbatraa/feature-flag-service/internal/api"
 	"github.com/mananbatraa/feature-flag-service/internal/metrics"
+	"github.com/mananbatraa/feature-flag-service/internal/scheduler"
 	"github.com/mananbatraa/feature-flag-service/internal/service"
 	"github.com/mananbatraa/feature-flag-service/internal/store"
 	"github.com/mananbatraa/feature-flag-service/internal/stream"
@@ -50,12 +51,18 @@ func Start(t testing.TB) *Server {
 	rec := usage.NewRecorder(st, log, usage.Config{FlushInterval: 20 * time.Millisecond}, m.UsageMetrics())
 	recDone := make(chan struct{})
 	go func() { rec.Run(ctx); close(recDone) }()
+	schedDone := make(chan struct{})
+	go func() {
+		scheduler.New(svc, log, 20*time.Millisecond, m.ScheduledChanges).Run(ctx)
+		close(schedDone)
+	}()
 	h := api.New(api.Config{AdminTokens: map[string]string{AdminToken: "tester"}, Heartbeat: 200 * time.Millisecond}, svc, hub, st, rec, log, m).Handler()
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		cancel()
 		<-done
 		<-recDone
+		<-schedDone
 		srv.Close()
 	})
 	return &Server{Server: srv, Svc: svc, Hub: hub, t: t}

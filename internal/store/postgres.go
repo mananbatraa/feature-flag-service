@@ -182,7 +182,7 @@ func (p *Postgres) Close() { p.pool.Close() }
 
 // Truncate deletes all data. Tests only.
 func (p *Postgres) Truncate(ctx context.Context) error {
-	_, err := p.pool.Exec(ctx, "TRUNCATE environments, flags, flag_configs, segments, api_keys, audit_log, flag_usage RESTART IDENTITY CASCADE")
+	_, err := p.pool.Exec(ctx, "TRUNCATE environments, flags, flag_configs, segments, api_keys, audit_log, flag_usage, scheduled_changes RESTART IDENTITY CASCADE")
 	return err
 }
 
@@ -559,6 +559,83 @@ func (t *pgTx) Publish(ctx context.Context, c Change) error {
 	}
 	_, err = t.tx.Exec(ctx, "SELECT pg_notify($1, $2)", notifyChannel, string(payload))
 	return err
+}
+
+const scheduleCols = "id, flag_key, env_key, run_at, enabled, fallthrough, comment, status, error, created_by, created_at, finished_at"
+
+func scanSchedule(r pgx.Row) (ScheduledChange, error) {
+	var c ScheduledChange
+	var serve []byte
+	err := r.Scan(&c.ID, &c.Flag, &c.Env, &c.RunAt, &c.Enabled, &serve, &c.Comment, &c.Status, &c.Error, &c.CreatedBy, &c.CreatedAt, &c.FinishedAt)
+	if err != nil {
+		return c, mapErr(err)
+	}
+	if serve != nil {
+		err = json.Unmarshal(serve, &c.Fallthrough)
+	}
+	return c, err
+}
+
+func (t *pgTx) InsertScheduledChange(ctx context.Context, c ScheduledChange) error {
+	var serve json.RawMessage
+	if c.Fallthrough != nil {
+		b, err := json.Marshal(c.Fallthrough)
+		if err != nil {
+			return err
+		}
+		serve = b
+	}
+	return t.insert(ctx, "INSERT INTO scheduled_changes ("+scheduleCols+") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+		c.ID, c.Flag, c.Env, c.RunAt, c.Enabled, nullJSON(serve), c.Comment, string(c.Status), c.Error, c.CreatedBy, c.CreatedAt, c.FinishedAt)
+}
+
+func (t *pgTx) GetScheduledChange(ctx context.Context, id string) (ScheduledChange, error) {
+	return scanSchedule(t.tx.QueryRow(ctx, "SELECT "+scheduleCols+" FROM scheduled_changes WHERE id = $1", id))
+}
+
+func (t *pgTx) ListScheduledChanges(ctx context.Context, f ScheduleFilter) ([]ScheduledChange, error) {
+	where, order := "status = 'pending'", "run_at, created_at, id"
+	if f.Finished {
+		where, order = "status <> 'pending'", "finished_at DESC, id DESC"
+	}
+	var args []any
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where += fmt.Sprintf(" AND "+cond, len(args))
+	}
+	if f.Flag != "" {
+		add("flag_key = $%d", f.Flag)
+	}
+	if f.Env != "" {
+		add("env_key = $%d", f.Env)
+	}
+	if !f.DueBy.IsZero() {
+		add("run_at <= $%d", f.DueBy)
+	}
+	q := "SELECT " + scheduleCols + " FROM scheduled_changes WHERE " + where + " ORDER BY " + order
+	if f.Limit > 0 {
+		args = append(args, f.Limit)
+		q += fmt.Sprintf(" LIMIT $%d", len(args))
+	}
+	rows, err := t.tx.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (ScheduledChange, error) { return scanSchedule(r) })
+}
+
+func (t *pgTx) FinishScheduledChange(ctx context.Context, id string, status ScheduleStatus, errMsg string, at time.Time) error {
+	// A concurrent finisher holds the row lock; once it commits, this UPDATE
+	// re-checks the status and matches nothing.
+	tag, err := t.tx.Exec(ctx, `UPDATE scheduled_changes SET status = $2, error = $3, finished_at = $4
+		WHERE id = $1 AND status = 'pending'`, id, string(status), errMsg, at)
+	if err != nil {
+		return mapErr(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrStale
+	}
+	return nil
 }
 
 func (t *pgTx) AddUsage(ctx context.Context, rows []UsageRow) error {

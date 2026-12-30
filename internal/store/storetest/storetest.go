@@ -479,4 +479,103 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 			return nil
 		})
 	})
+
+	t.Run("scheduled changes", func(t *testing.T) {
+		s := newStore(t)
+		at := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
+		sched := func(id, flag, env string, runAt int) store.ScheduledChange {
+			return store.ScheduledChange{ID: id, Flag: flag, Env: env, RunAt: at(runAt), Enabled: ptr(true), Status: store.SchedulePending, CreatedBy: "ann", CreatedAt: t0}
+		}
+		ids := func(tx store.Tx, f store.ScheduleFilter) string {
+			t.Helper()
+			items, err := tx.ListScheduledChanges(ctx, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := ""
+			for _, c := range items {
+				out += c.ID
+			}
+			return out
+		}
+		rollout := sched("c", "a", "prod", 1)
+		rollout.Enabled, rollout.Comment = nil, "10%"
+		rollout.Fallthrough = &eval.Serve{Rollout: &eval.Rollout{Variations: []eval.WeightedVariation{{Variation: 0, Weight: 10000}, {Variation: 1, Weight: 90000}}}}
+		mustTx(t, s, func(tx store.Tx) error {
+			for _, e := range []string{"dev", "prod"} {
+				if err := tx.InsertEnvironment(ctx, store.Environment{Key: e, Name: e, CreatedAt: t0}); err != nil {
+					return err
+				}
+			}
+			for _, k := range []string{"a", "b"} {
+				if err := tx.InsertFlag(ctx, flagMeta(k)); err != nil {
+					return err
+				}
+			}
+			for _, c := range []store.ScheduledChange{sched("d", "a", "prod", 9), rollout, sched("e", "b", "prod", 5), sched("f", "a", "dev", 1)} {
+				if err := tx.InsertScheduledChange(ctx, c); err != nil {
+					return err
+				}
+			}
+			for _, c := range []store.ScheduledChange{sched("x", "nope", "prod", 1), sched("x", "a", "nope", 1)} {
+				if err := tx.InsertScheduledChange(ctx, c); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("schedule for a missing flag or environment: %v", err)
+				}
+			}
+			return nil
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			got, err := tx.GetScheduledChange(ctx, "c")
+			if err != nil || got.Enabled != nil || got.Comment != "10%" || !got.RunAt.Equal(at(1)) || got.FinishedAt != nil ||
+				got.Fallthrough == nil || got.Fallthrough.Rollout == nil || got.Fallthrough.Rollout.Variations[1].Weight != 90000 {
+				t.Errorf("round trip: %+v %v", got, err)
+			}
+			if got, err := tx.GetScheduledChange(ctx, "d"); err != nil || got.Enabled == nil || !*got.Enabled || got.Fallthrough != nil {
+				t.Errorf("round trip: %+v %v", got, err)
+			}
+			if _, err := tx.GetScheduledChange(ctx, "zz"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("get missing: %v", err)
+			}
+			for want, f := range map[string]store.ScheduleFilter{
+				"cfed": {}, "ced": {Env: "prod"}, "cfd": {Flag: "a"}, "cf": {DueBy: at(1)}, "c": {Limit: 1}, "": {Finished: true},
+			} {
+				if got := ids(tx, f); got != want {
+					t.Errorf("list %+v = %q, want %q", f, got, want)
+				}
+			}
+			return nil
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			if err := tx.FinishScheduledChange(ctx, "c", store.ScheduleApplied, "", at(1)); err != nil {
+				return err
+			}
+			if err := tx.FinishScheduledChange(ctx, "e", store.ScheduleFailed, "boom", at(5)); err != nil {
+				return err
+			}
+			for _, id := range []string{"c", "zz"} {
+				if err := tx.FinishScheduledChange(ctx, id, store.ScheduleCancelled, "", at(6)); !errors.Is(err, store.ErrStale) {
+					t.Errorf("finish %s again: %v", id, err)
+				}
+			}
+			return nil
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			if got := ids(tx, store.ScheduleFilter{Finished: true}); got != "ec" {
+				t.Errorf("finished, latest first: %q", got)
+			}
+			if got := ids(tx, store.ScheduleFilter{}); got != "fd" {
+				t.Errorf("still pending: %q", got)
+			}
+			if e, err := tx.GetScheduledChange(ctx, "e"); err != nil || e.Status != store.ScheduleFailed || e.Error != "boom" || e.FinishedAt == nil || !e.FinishedAt.Equal(at(5)) {
+				t.Errorf("failed change: %+v %v", e, err)
+			}
+			return tx.DeleteFlag(ctx, "a")
+		})
+		mustTx(t, s, func(tx store.Tx) error {
+			if got := ids(tx, store.ScheduleFilter{}) + ids(tx, store.ScheduleFilter{Finished: true}); got != "e" {
+				t.Errorf("scheduled changes must go with their flag: %q", got)
+			}
+			return nil
+		})
+	})
 }

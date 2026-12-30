@@ -271,6 +271,8 @@ func (h *Hub) Apply(ctx context.Context, c store.Change) {
 			}
 		}
 		return
+	case store.ChangeSchedule:
+		return // not part of the ruleset; only watchers need it
 	}
 	st, ok := h.envs[c.Env]
 	if !ok || st.rs == nil {

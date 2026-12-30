@@ -53,8 +53,8 @@ func New(st store.Store) *Service {
 // SetClock overrides the clock (tests).
 func (s *Service) SetClock(now func() time.Time) { s.now = now }
 
-func randomHex(n int) string {
-	b := make([]byte, n)
+func randomHex() string {
+	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		panic(err) // crypto/rand never fails on supported platforms
 	}
@@ -218,7 +218,7 @@ func defaultConfig(f store.FlagMeta, version int64, now time.Time) store.EnvConf
 		Targets:       []eval.Target{},
 		Rules:         []eval.Rule{},
 		Prerequisites: []eval.Prerequisite{},
-		Salt:          randomHex(8),
+		Salt:          randomHex(),
 		Version:       version,
 		UpdatedAt:     now,
 	}
@@ -729,7 +729,7 @@ func (s *Service) SaveSegment(ctx context.Context, actor, env string, in Segment
 		var before *store.Segment
 		prev := int64(0)
 		if create {
-			seg.Salt = randomHex(8)
+			seg.Salt = randomHex()
 		} else {
 			cur, err := tx.GetSegment(ctx, env, in.Key)
 			if err != nil {
@@ -834,7 +834,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, actor, env, name string) (st
 		name = "SDK key"
 	}
 	k := store.APIKey{
-		ID: "key_" + randomHex(8), Env: env, Name: name, Prefix: secret[:len(keyPrefix)+6],
+		ID: "key_" + randomHex(), Env: env, Name: name, Prefix: secret[:len(keyPrefix)+6],
 		Hash: hashKey(secret), CreatedAt: s.now(),
 	}
 	err := s.st.InTx(ctx, func(tx store.Tx) error {
